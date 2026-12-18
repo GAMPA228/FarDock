@@ -17,9 +17,9 @@ impl Message {
     fn new(source: &str, event: usize) -> Self {
         let (key, label, _, icon) = EVENTS[event];
         let title = if source == "Pi" {
-            "FarDock · ⏹ 本轮结束".to_owned()
+            "CLI-Manager · ⏹ 本轮结束".to_owned()
         } else {
-            format!("FarDock · {icon} {label}")
+            format!("CLI-Manager · {icon} {label}")
         };
         let time = jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S").to_string();
         Self {

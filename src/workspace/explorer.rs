@@ -48,7 +48,7 @@ fn directory(path: &Path) -> Option<PathBuf> {
 
 fn warn(message: *const u16) {
     // SAFETY: callers provide static, NUL-terminated strings.
-    unsafe { MessageBoxW(null_mut(), message, w!("FarDock"), MB_ICONWARNING) };
+    unsafe { MessageBoxW(null_mut(), message, w!("CLI-Manager"), MB_ICONWARNING) };
 }
 
 pub(crate) fn request(mut args: impl Iterator<Item = OsString>) -> Option<Open> {
@@ -80,7 +80,7 @@ pub(crate) fn request(mut args: impl Iterator<Item = OsString>) -> Option<Open> 
         std::thread::sleep(Duration::from_millis(80));
     }
     warn(w!(
-        "无法联系此工作区的可写窗口，请检查窗口状态后重试。\nCannot reach the writable FarDock window. Check the workspace and retry."
+        "无法联系此工作区的可写窗口，请检查窗口状态后重试。\nCannot reach the writable CLI-Manager window. Check the workspace and retry."
     ));
     None
 }

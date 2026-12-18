@@ -46,7 +46,7 @@ Function SelectDrive
   Pop $2
   StrCmp $2 1 0 skip
   StrCpy $R8 $1
-  StrCpy $INSTDIR "$9${APP}"
+  StrCpy $INSTDIR "$9${APP} (GPUI)"
   skip:
   Push ""
 FunctionEnd
@@ -87,9 +87,9 @@ Function .onInit
   System::Call 'kernel32::GetDriveTypeW(w r1)i.r2'
   ${If} $2 == 3
   ${AndIf} $1 != $0
-    StrCpy $INSTDIR "$1${APP}"
+    StrCpy $INSTDIR "$1${APP} (GPUI)"
   ${Else}
-    StrCpy $INSTDIR "$0${APP}"
+    StrCpy $INSTDIR "$0${APP} (GPUI)"
     StrCpy $R8 0
     ${GetDrives} "HDD" SelectDrive
   ${EndIf}
@@ -189,7 +189,7 @@ FunctionEnd
 Function RunApp
   ClearErrors
   SetOutPath "$INSTDIR"
-  Exec '"$INSTDIR\fardock.exe"'
+  Exec '"$INSTDIR\${EXE_NAME}"'
   IfErrors 0 +2
   MessageBox MB_ICONEXCLAMATION|MB_OK "$(Busy)" /SD IDOK
 FunctionEnd

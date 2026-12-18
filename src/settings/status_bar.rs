@@ -9,18 +9,11 @@ use crate::{
 use gpui::{Div, Window, prelude::*, px, rgb, rgba};
 use std::time::{Duration, Instant};
 
-pub(super) const BOLT: &str = "M14 2 3 14h8l-1 8 11-12h-8z";
-pub(super) const CPU: &str =
-    "M5 5h14v14H5z M9 9h6v6H9z M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3";
-pub(super) const RAM: &str =
-    "M2 6h20v10H2z M5 16v3 M9 16v3 M15 16v3 M19 16v3 M6 10v2 M10 10v2 M14 10v2 M18 10v2";
-pub(super) const APP: &str = "M3 4h18v16H3z M3 9h18 M8 4v5";
-pub(super) const RATES: [&str; 4] = [
-    "M12 20V4 M5 11l7-7 7 7",
-    "M12 4v16 M5 13l7 7 7-7",
-    "M12 3v12 M6 9l6 6 6-6 M3 16v4h18v-4",
-    "M12 15V3 M6 9l6-6 6 6 M3 16v4h18v-4",
-];
+pub(super) const BOLT: &str = "Zap";
+pub(super) const CPU: &str = "Cpu";
+pub(super) const RAM: &str = "MemoryStick";
+pub(super) const APP: &str = "PanelsTopLeft";
+pub(super) const RATES: [&str; 4] = ["ArrowUp", "ArrowDown", "Download", "Upload"];
 
 #[derive(Default, Clone, Copy, PartialEq)]
 struct AppUsage {
@@ -101,8 +94,8 @@ impl gpui::Render for MemoryTip {
                 .child(text(value, 12., p.text).whitespace_nowrap())
         };
         let hint = lang.t(
-            "GPU 按主进程最忙的引擎统计。点击仅修剪 FarDock 的物理工作集，不清理显存或终端进程。内存可能回升。",
-            "GPU shows the busiest engine for this process. Click to trim FarDock’s working set only. GPU memory and terminals are unaffected. RAM use may rise again.",
+            "GPU 按主进程最忙的引擎统计。点击仅修剪 CLI-Manager 的物理工作集，不清理显存或终端进程。内存可能回升。",
+            "GPU shows the busiest engine for this process. Click to trim CLI-Manager’s working set only. GPU memory and terminals are unaffected. RAM use may rise again.",
         );
         col()
             .w(px(296.))
@@ -173,7 +166,7 @@ fn short_cost(usd: &str) -> String {
     }
 }
 
-fn compact_tokens(n: u64) -> String {
+pub(super) fn compact_tokens(n: u64) -> String {
     for (unit, label) in [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")] {
         if n >= unit {
             return format!("{:.1}{label}", n as f64 / unit as f64);
@@ -203,7 +196,7 @@ pub(super) fn resource(id: usize) -> bool {
     matches!(id, 6..=8 | 11..=14 | 22 | 23)
 }
 
-const HEIGHT: f32 = 34.;
+const HEIGHT: f32 = 28.;
 
 impl Workspace {
     pub(crate) fn bar_height(&self) -> f32 {
@@ -443,8 +436,8 @@ impl Workspace {
         let hint = match id {
             23 => self.t("已使用专用显存", "Dedicated video memory in use"),
             8 => self.t(
-                "FarDock 主进程物理工作集 · 不含终端子进程。",
-                "FarDock working set · excludes terminal processes.",
+                "CLI-Manager 主进程物理工作集 · 不含终端子进程。",
+                "CLI-Manager working set · excludes terminal processes.",
             ),
             11 | 12 => self.t("本机网络接口合计", "Local network interfaces combined"),
             13 | 14 => self.t("所有物理磁盘合计", "All physical disks combined"),
@@ -461,9 +454,9 @@ impl Workspace {
             pressure = pressure.max(used.saturating_mul(100) / limit.max(1));
         }
         let mut item = row()
-            .gap(px(5.))
+            .gap(px(6.))
             .flex_none()
-            .h_full()
+            .h(px(20.))
             .child(icon(path, 14., sub));
         if !compact && let Some(percent) = percent {
             let color = match pressure {
@@ -506,10 +499,15 @@ impl Workspace {
     }
 
     fn left_item(&self, id: usize, fg: u32, sub: u32, p: Theme, cx: &Context<Self>) -> Div {
-        let mut item = row().flex_none().gap(px(5.)).h_full();
+        let mut item = row().flex_none().gap(px(6.)).h(px(20.));
         let mut jump = None;
         if (15..=21).contains(&id) {
-            item = item.child(icon(self.info_meta(id).0, 15., sub));
+            let glyph = self.info_meta(id).0;
+            item = item.child(if glyph.starts_with("brand/") {
+                crate::artwork::brand(glyph, 15., fg)
+            } else {
+                icon(glyph, 15., sub).into_any_element()
+            });
         }
         let (value, tip) = match id {
             15..=18 => self.daily_metric(id),
@@ -561,15 +559,15 @@ impl Workspace {
                         }))
                 })
                 .tooltip(p.tip(tip))
-                .child(text(value, 12., fg).max_w(px(145.)).truncate()),
+                .child(text(value, 11.5, fg).max_w(px(145.)).truncate()),
         )
     }
 
     pub(crate) fn info_bar(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
         let palette = self.prefs.appearance.terminal_palette(self.prefs.light);
         let background = palette.background;
-        let fg = mix(background, palette.foreground, 90);
-        let sub = mix(background, fg, 56);
+        let fg = mix(background, palette.foreground, 68);
+        let sub = mix(background, palette.foreground, 46);
         let order = &self.prefs.appearance;
         let compact = width < 755.;
         let mut left = row()
@@ -577,7 +575,7 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .gap(px(12.))
+            .gap(px(if compact { 8. } else { 18. }))
             .children(
                 order
                     .info_items()
@@ -619,7 +617,7 @@ impl Workspace {
         let right = row()
             .flex_none()
             .h_full()
-            .gap(px(if compact { 7. } else { 14. }))
+            .gap(px(if compact { 7. } else { 18. }))
             .children(
                 order
                     .info_items()
@@ -633,8 +631,8 @@ impl Workspace {
             .h(px(HEIGHT))
             .flex_none()
             .overflow_hidden()
-            .px(px(if compact { 8. } else { 16. }))
-            .gap(px(8.))
+            .px(px(if compact { 8. } else { 14. }))
+            .gap(px(if compact { 8. } else { 24. }))
             .bg(rgb(background))
             .child(left)
             .child(right)

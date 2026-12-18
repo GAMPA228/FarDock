@@ -19,12 +19,65 @@ use crate::{
     workspace::{Page, Workspace},
 };
 pub use appearance::{Appearance, Preferences};
-use gpui::{Div, FontWeight, Keystroke, div, prelude::*, px, rgb, rgba};
+use gpui::{Div, FontWeight, Keystroke, div, prelude::*, px, rgb};
 pub(crate) use integration::{Event, HookEditor, HookModule, HookStatus};
 
-const PACKAGE: &str = "M12 2 3 7v10l9 5 9-5V7z M3 7l9 5 9-5 M12 12v10";
-const PIECE: &str = "M3 4h6a3 3 0 1 1 6 0h5v6a3 3 0 1 1 0 6v5h-6a3 3 0 1 0-6 0H3v-6a3 3 0 1 0 0-6z";
-const INFO: &str = "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 8h.1 M11 11h1v5h1";
+const NAVIGATION_WIDTH: f32 = 232.;
+
+fn page_gutter(viewport: f32) -> f32 {
+    (viewport * 0.03).clamp(24., 40.)
+}
+
+fn palette_columns(width: f32, minimum: f32) -> u16 {
+    ((width + 10.) / (minimum + 10.)).floor().clamp(1., 6.) as u16
+}
+
+impl Theme {
+    pub(crate) fn settings_surface(mut self) -> Self {
+        let light = self.light_surface();
+        if light {
+            self.nav = mix(self.nav, self.rail, 55);
+            self.bg = mix(self.bg, self.panel, 52);
+            self.rail = mix(self.bg, self.text, 4);
+        } else {
+            self.nav = mix(self.bg, self.text, 2);
+            self.panel = mix(self.bg, self.text, 5);
+            self.rail = mix(self.bg, self.text, 3);
+        }
+        self.line = mix(self.panel, self.text, if light { 13 } else { 14 });
+        self.hover = mix(self.panel, self.text, if light { 4 } else { 6 });
+        self.raised = mix(self.panel, self.text, 5);
+        self.pressed = mix(self.panel, self.text, 11);
+        self
+    }
+
+    fn settings_border(self) -> u32 {
+        mix(
+            self.panel,
+            self.text,
+            if self.light_surface() { 9 } else { 10 },
+        )
+    }
+
+    fn settings_divider(self) -> u32 {
+        mix(
+            self.panel,
+            self.text,
+            if self.light_surface() { 6 } else { 7 },
+        )
+    }
+
+    fn settings_card(self) -> Div {
+        col()
+            .flex_none()
+            .min_w_0()
+            .rounded(px(10.))
+            .bg(rgb(self.panel))
+            .border_1()
+            .border_color(rgb(self.settings_border()))
+            .shadow_sm()
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
@@ -49,18 +102,47 @@ pub enum Section {
 }
 
 impl Workspace {
+    pub(crate) fn prepare_settings(&mut self, width: f32) {
+        let active = (self.page == Page::Settings).then_some(self.section);
+        self.preferences.gutter = page_gutter(width);
+        if active != self.preferences.active_section {
+            self.preferences.active_section = active;
+            if let Some(section) = active {
+                let groups = [
+                    Section::General,
+                    Section::Providers,
+                    Section::Ssh,
+                    Section::Hooks,
+                    Section::Developer,
+                ];
+                let index = section as usize
+                    + groups
+                        .iter()
+                        .filter(|&&first| first as usize <= section as usize)
+                        .count();
+                self.preferences.navigation.scroll_to_item(index);
+            }
+        }
+    }
+
+    pub(crate) fn settings_gutter(&self) -> gpui::Pixels {
+        px(self.preferences.gutter)
+    }
+
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.navigate(Page::Settings, cx);
     }
 
     pub(crate) fn refresh_settings_section(&mut self, cx: &mut Context<Self>) {
         match self.section {
-            Section::Proxy => self.open_proxy_settings(),
             Section::Sessions => {
                 self.reset_naming_panel();
                 self.refresh_history_backups(cx);
             }
             Section::General => self.refresh_data_storage(cx),
+            Section::Proxy => {
+                *self.proxy_panel = crate::connections::ProxyPanel::new(&self.prefs.connections)
+            }
             Section::Hooks => self.refresh_hook_status(cx),
             Section::Extensions => self.resolve_extension_homes(),
             Section::Terminal if self.prefs.appearance.terminal.expanded[1] => self.scan_shells(cx),
@@ -94,17 +176,18 @@ impl Workspace {
         let group = |label| {
             text(label, 11., p.muted)
                 .font_weight(FontWeight::SEMIBOLD)
-                .mt(px(7.))
-                .mb(px(2.))
+                .mt(px(12.))
+                .mb(px(4.))
                 .pl(px(10.))
                 .flex_none()
         };
-        let item = |section, glyph, tint: u32| {
+        let item = |section, glyph| {
             let active = self.section == section;
             row()
                 .id(("settings-nav", section as usize))
                 .relative()
-                .h(px(32.))
+                .min_h(px(32.))
+                .py(px(6.))
                 .px(px(10.))
                 .gap(px(9.))
                 .rounded(px(7.))
@@ -113,7 +196,13 @@ impl Workspace {
                 .text_size(px(13.))
                 .text_color(rgb(if active { p.text } else { p.sub }))
                 .when(active, |el| {
-                    el.bg(rgb(p.hover)).font_weight(FontWeight::MEDIUM).child(
+                    el.bg(rgb(mix(
+                        p.nav,
+                        p.text,
+                        if p.light_surface() { 7 } else { 9 },
+                    )))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(
                         div()
                             .absolute()
                             .left_0()
@@ -127,29 +216,10 @@ impl Workspace {
                 .when(!active, |el| {
                     el.hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.text)))
                 })
-                .when(self.prefs.appearance.general.classic, |el| {
-                    el.child(icon(glyph, 16., p.sub))
-                })
-                .when(!self.prefs.appearance.general.classic, |el| {
-                    el.child(
-                        row()
-                            .size(px(17.))
-                            .flex_none()
-                            .justify_center()
-                            .rounded(px(5.))
-                            .bg(rgba((tint << 8) | if active { 0x38 } else { 0x1e }))
-                            .border_1()
-                            .border_color(rgba((tint << 8) | 0x3c))
-                            .child(icon(
-                                if section == Section::Terminal {
-                                    "M3 5h18v14H3z M7 9l3 3-3 3 M13 15h4"
-                                } else {
-                                    glyph
-                                },
-                                14.,
-                                tint,
-                            )),
-                    )
+                .child(if active && p.classic {
+                    p.status(glyph, 18., p.accent)
+                } else {
+                    p.symbol(glyph, 18.)
                 })
                 .child(
                     text(
@@ -172,18 +242,14 @@ impl Workspace {
                     ui.leave_settings_for(Some(section), cx);
                 }))
         };
-        let light = self.prefs.light;
-        let purple = if light { 0x7851b4 } else { 0xc4a5eb };
-        let gold = if light { 0x955916 } else { 0xefbb7b };
-        let slate = if light { 0x536379 } else { 0xa4b0c3 };
         col()
-            .w(px(212.))
+            .relative()
+            .w(px(NAVIGATION_WIDTH))
             .h_full()
             .flex_none()
             .bg(rgb(p.nav))
             .border_r_1()
-            .border_color(rgb(p.line))
-            .px(px(10.))
+            .border_color(rgb(p.settings_border()))
             .pt(px(18.))
             .pb(px(12.))
             .gap(px(10.))
@@ -191,50 +257,45 @@ impl Workspace {
                 text(self.t("设置", "Settings"), 14., p.text)
                     .font_weight(FontWeight::SEMIBOLD)
                     .flex_none()
-                    .pl(px(10.)),
+                    .pl(px(20.)),
             )
             .child(
                 col()
                     .id("settings-navigation")
+                    .track_scroll(&self.preferences.navigation)
+                    .px(px(12.))
+                    .py(px(2.))
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()
                     .gap(px(2.))
                     .child(group(self.t("基础偏好", "Preferences")).mt(px(2.)))
-                    .child(item(Section::General, GEAR, slate))
-                    .child(item(Section::Terminal, TERMINAL, slate))
-                    .child(item(
-                        Section::Shortcuts,
-                        COMMAND,
-                        if light { 0x5b51b0 } else { 0xafa7ed },
-                    ))
-                    .child(item(Section::Templates, FILE, gold))
+                    .child(item(Section::General, symbols::GENERAL))
+                    .child(item(Section::Terminal, symbols::TERMINAL))
+                    .child(item(Section::Shortcuts, symbols::KEYS))
+                    .child(item(Section::Templates, symbols::TEMPLATE))
                     .child(group(self.t("AI 与扩展", "AI & extensions")))
-                    .child(item(Section::Providers, PACKAGE, purple))
-                    .child(item(Section::Extensions, PIECE, gold))
                     .child(item(
-                        Section::Pricing,
-                        "M12 3v18 M17 7h-7a3 3 0 0 0 0 6h4a3 3 0 0 1 0 6H6",
-                        p.green,
+                        Section::Providers,
+                        symbols::PROVIDERS.classic("Sparkles"),
                     ))
+                    .child(item(Section::Extensions, symbols::PUZZLE))
+                    .child(item(Section::Pricing, symbols::COINS))
                     .child(group(self.t("连接与数据", "Connections & data")))
-                    .child(item(Section::Ssh, TERMINAL, p.blue))
-                    .child(item(Section::Proxy, TRANSFER, purple))
-                    .child(item(Section::Backup, REFRESH, p.green))
-                    .child(item(Section::Sessions, HISTORY, gold))
+                    .child(item(Section::Ssh, symbols::SSH))
+                    .child(item(Section::Proxy, symbols::GLOBE))
+                    .child(item(Section::Backup, symbols::SYNC))
+                    .child(item(Section::Sessions, symbols::HISTORY.classic("History")))
                     .child(group(self.t("工作区与集成", "Workspace")))
-                    .child(item(Section::Hooks, "M8 3a2 2 0 1 0 .01 4A2 2 0 1 0 8 3 M8 7v8a5 5 0 0 0 10 0v-3 M4 15l4-5 4 5 M18 7a2.5 2.5 0 1 0 .01 5A2.5 2.5 0 1 0 18 7", if light {0xb74b67} else {0xeaa2b5}))
-                    .child(item(
-                        Section::Statusline,
-                        "M3 4h18v16H3z M3 12h18 M6 16h6 M16 16h2",
-                        if light {0x3978a0} else {0x9ac7e3},
-                    ))
-                    .child(item(Section::Workspace, "M3 4h18v16H3z M10 4v16 M6.5 8h.1 M6.5 12h.1 M6.5 16h.1 M14 8h4 M14 12h4", slate))
-                    .child(item(Section::InfoBar, "M2 4h20v16H2z M2 15h20 M6 7l3 2.5L6 12 M6 17.5h1 M11 17.5h1 M16 17.5h2", if light {0x277365} else {0x9acfc3}))
+                    .child(item(Section::Hooks, symbols::HOOKS))
+                    .child(item(Section::Statusline, symbols::STATUS))
+                    .child(item(Section::Workspace, symbols::LEFT))
+                    .child(item(Section::InfoBar, symbols::TERM_INFO))
                     .child(group(self.t("系统", "System")))
-                    .child(item(Section::Developer, CODE, gold))
-                    .child(item(Section::About, INFO, p.blue)),
+                    .child(item(Section::Developer, symbols::DEVELOPER))
+                    .child(item(Section::About, symbols::ABOUT)),
             )
+            .child(scroll_hint(&self.preferences.navigation, p))
     }
 
     pub(crate) fn settings_heading(
@@ -246,16 +307,12 @@ impl Workspace {
     ) -> Div {
         col()
             .flex_none()
-            .px(px(if self.section == Section::Proxy {
-                16.
-            } else {
-                36.
-            }))
+            .px(self.settings_gutter())
             .pt(px(18.))
             .pb(px(14.))
             .gap(px(12.))
             .border_b_1()
-            .border_color(rgb(p.line))
+            .border_color(rgb(p.settings_divider()))
             .child(
                 row()
                     .items_start()
@@ -277,6 +334,7 @@ impl Workspace {
                     .child(
                         p.icon_button("settings-close", CROSS)
                             .size(px(30.))
+                            .rounded(px(7.))
                             .tooltip(p.tip(self.t("返回工作台  Esc", "Back to workspace  Esc")))
                             .on_click(cx.listener(|ui, _, _, cx| {
                                 ui.leave_settings_for(None, cx);
@@ -351,7 +409,7 @@ impl Workspace {
             .gap(px(9.))
             .cursor_pointer()
             .rounded(px(7.))
-            .bg(rgb(p.bg))
+            .bg(rgb(p.panel))
             .border_1()
             .border_color(rgb(if open.is_some() { p.accent } else { p.line }))
             .hover(move |s| s.border_color(rgb(p.muted)))
@@ -377,20 +435,13 @@ impl Workspace {
             .flex_none()
             .child(trigger)
             .when_some(open, |el, choice| {
-                let menu = col()
-                    .id("default-shell-options")
+                let menu = p
+                    .floating_menu("default-shell-options")
                     .w(px(240.))
                     .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                         ui.catalog.shell_choice = None;
                         cx.notify();
                     }))
-                    .occlude()
-                    .bg(rgb(p.panel))
-                    .rounded_lg()
-                    .shadow_lg()
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .p(px(4.))
                     .track_scroll(&self.preferences.terminal_edit.shell_scroll)
                     .max_h(px(230.))
                     .overflow_y_scroll()
@@ -438,14 +489,16 @@ impl Workspace {
         let body = col()
             .id(("settings-body", self.section as usize))
             .overflow_y_scroll()
-            .px(px(36.))
-            .py(px(20.))
+            .px(self.settings_gutter())
+            .pt(px(20.))
+            .pb(px(44.))
+            .min_w_0()
             .min_h_0()
             .flex_1();
-        let area = width - px(212.);
+        let area = width - px(NAVIGATION_WIDTH);
         let (description, body) = match self.section {
             Section::General => return self.general_settings(p, area, cx),
-            Section::Terminal => return self.terminal_settings(p, width.into(), cx),
+            Section::Terminal => return self.terminal_settings(p, area.into(), cx),
             Section::Shortcuts => return self.shortcuts_page(p, cx),
             Section::Workspace => (
                 self.t(
@@ -454,7 +507,11 @@ impl Workspace {
                 ),
                 body.track_scroll(&self.preferences.sidebar_scroll)
                     .on_drag_move(cx.listener(Self::sidebar_drag_scroll))
-                    .child(self.sidebar_settings((f32::from(area) - 72.).max(0.), p, cx)),
+                    .child(self.sidebar_settings(
+                        (f32::from(area) - 2. * self.preferences.gutter).max(0.),
+                        p,
+                        cx,
+                    )),
             ),
             Section::About => (
                 self.t(
@@ -464,9 +521,9 @@ impl Workspace {
                 body.gap(px(14.))
                     .pt(px(16.))
                     .child(
-                        row().gap(px(12.)).child(logo(38., p.accent)).child(
+                        row().gap(px(12.)).child(logo(38.)).child(
                             text(
-                                concat!("FarDock   ", env!("CARGO_PKG_VERSION")),
+                                concat!("CLI-Manager   ", env!("CARGO_PKG_VERSION")),
                                 20.,
                                 p.text,
                             )
@@ -492,7 +549,9 @@ impl Workspace {
             ),
             Section::Pricing => return self.pricing_page(p, area.into(), cx),
             Section::Ssh => return self.connection_page(p, cx),
-            Section::Proxy => return self.proxy_page(p, area.into(), cx),
+            Section::Proxy => {
+                return self.proxy_page(p, f32::from(area - self.settings_gutter() * 2.), cx);
+            }
             Section::Sessions => return self.sessions_page(p, height, cx),
             Section::Backup => return self.backup_page(p, cx),
             Section::Hooks | Section::InfoBar | Section::Statusline | Section::Developer => {
@@ -511,12 +570,29 @@ impl Workspace {
                     row()
                         .h(px(52.))
                         .flex_none()
-                        .px(px(36.))
+                        .px(self.settings_gutter())
                         .border_b_1()
                         .border_color(rgb(p.line))
                         .child(self.status_search_box(p, cx).max_w(px(340.))),
                 )
             })
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_grid_accounts_for_navigation_card_insets_and_gaps() {
+        assert_eq!(page_gutter(720.), 24.);
+        assert_eq!(page_gutter(1600.), 40.);
+        let content = |width| width - NAVIGATION_WIDTH - 2. * page_gutter(width) - 34.;
+        assert_eq!(palette_columns(content(820.), 220.), 2);
+        assert_eq!(palette_columns(content(1200.), 220.), 3);
+        assert_eq!(palette_columns(439., 215.), 1);
+        assert_eq!(palette_columns(440., 215.), 2);
+        assert_eq!(palette_columns(content(3840.), 215.), 6);
     }
 }

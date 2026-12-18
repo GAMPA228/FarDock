@@ -138,17 +138,12 @@ impl Workspace {
                 }
                 self.cycle(action == "prev", cx);
             }
-            "b" if self.page != Page::Settings => {
-                self.toggle_sidebar(window.viewport_size().width.into(), cx)
-            }
+            "b" if self.page != Page::Settings => self.toggle_sidebar(window, cx),
             "h" => self.navigate(Page::History, cx),
             "sessions" if self.page == Page::Sessions => self.focus_global_history(cx),
             "sessions" => self.open_sessions(None, cx),
             "palette" => self.open_commands(cx),
-            "templates" => {
-                self.navigate(Page::Settings, cx);
-                self.section = crate::settings::Section::Templates;
-            }
+            "templates" => self.open_quick_templates(cx),
             "e" | "g" | "p" => self.toggle_panel(
                 match action {
                     "e" => Panel::Files,
@@ -227,9 +222,15 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.quick_target().is_some() {
+            if self.quick_template_key(key, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.menu.is_some() {
             if !event.is_held || matches!(name, "up" | "down") {
-                self.menu_key(name, window.viewport_size().width.into(), cx);
+                self.menu_key(name, window, cx);
             }
             cx.stop_propagation();
             return;
@@ -332,6 +333,19 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if self.page == Page::Settings {
+            if name == "escape" && !event.is_held {
+                self.leave_settings_for(None, cx);
+            } else if self.prefs.appearance.shortcut_action(key, false) == Some("fullscreen")
+                && !event.is_held
+            {
+                window.toggle_fullscreen();
+            } else if !m.control && !m.alt && !matches!(name, "escape" | "tab" | "enter") {
+                return;
+            }
+            cx.stop_propagation();
+            return;
+        }
         if let Some(action) = action
             && self.configured_key(action, event, window, cx)
         {
@@ -411,11 +425,7 @@ impl Workspace {
             }
         }
         if name == "escape" && self.page != Page::Desk {
-            if self.page == Page::Settings {
-                self.leave_settings_for(None, cx);
-            } else {
-                self.navigate(Page::Desk, cx);
-            }
+            self.navigate(Page::Desk, cx);
             cx.stop_propagation();
             return;
         }
@@ -496,7 +506,15 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.restoring || self.menu.is_some() || self.confirm.is_some() {
+        if self.restoring || self.confirm.is_some() {
+            return;
+        }
+        if self.quick_target().is_some() {
+            self.template_insert(text);
+            self.unmark_text(window, cx);
+            return;
+        }
+        if self.menu.is_some() {
             return;
         }
         if self.commands.is_some() {

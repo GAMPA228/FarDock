@@ -33,6 +33,7 @@ pub(crate) struct Controls {
     pub(super) system_light: bool,
     pub(super) storage: super::general::Storage,
     fonts: Option<Vec<String>>,
+    variable_ui: bool,
     active: Option<Field>,
     draft: Line,
     highlight: usize,
@@ -48,6 +49,7 @@ impl Controls {
         self.highlight = 0;
     }
     pub(super) fn set_fonts(&mut self, fonts: Vec<String>) {
+        self.variable_ui = fonts.iter().any(|name| name == "Segoe UI Variable");
         self.fonts = Some(fonts);
     }
     pub(super) fn font_count(&self) -> Option<usize> {
@@ -93,11 +95,22 @@ impl Workspace {
             self.prefs.appearance.general.size
         }
     }
+    pub(crate) fn interface_font(&self) -> &str {
+        let appearance = &self.prefs.appearance;
+        if appearance.general.face.is_none()
+            && appearance.ui_font() == "Segoe UI"
+            && self.preferences.controls.variable_ui
+        {
+            "Segoe UI Variable"
+        } else {
+            appearance.ui_font()
+        }
+    }
     fn face(&self, mono: bool) -> &str {
         if mono {
             self.prefs.appearance.mono_font()
         } else {
-            self.prefs.appearance.ui_font()
+            self.interface_font()
         }
     }
     fn language_index(&self) -> usize {
@@ -350,16 +363,8 @@ impl Workspace {
         true
     }
     fn pref_popup(&self, field: Field, p: Theme, cx: &Context<Self>) -> gpui::Stateful<Div> {
-        col()
-            .id("preference-popup")
+        p.floating_menu("preference-popup")
             .w(px(WIDTH))
-            .occlude()
-            .bg(rgb(p.panel))
-            .shadow_lg()
-            .p(px(5.))
-            .border_1()
-            .border_color(rgb(p.line))
-            .rounded_md()
             .on_mouse_down_out(cx.listener(move |ui, _, _, cx| {
                 if ui.preferences.controls.active == Some(field) {
                     ui.close_control(cx);
@@ -378,10 +383,13 @@ impl Workspace {
         let trigger = p
             .button(id, "")
             .w_full()
-            .bg(rgb(p.bg))
+            .h(px(32.))
+            .rounded(px(7.))
+            .bg(rgb(p.panel))
+            .border_color(rgb(p.line))
             .justify_between()
             .child(text(caption, 13., p.text).min_w_0().flex_1().truncate())
-            .child(icon("M8 9l4-4 4 4M8 15l4 4 4-4", 13., p.muted))
+            .child(icon("ChevronsUpDown", 13., p.muted))
             .when(open, |el| el.border_color(rgb(p.accent)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -407,6 +415,9 @@ impl Workspace {
             .children(LANGUAGES.iter().enumerate().map(|(n, name)| {
                 p.button(("locale", n), name)
                     .justify_between()
+                    .h(px(32.))
+                    .rounded_md()
+                    .bg(rgb(p.panel))
                     .border_0()
                     .when(self.preferences.controls.highlight == n, |el| {
                         el.bg(rgb(p.active))
@@ -589,7 +600,7 @@ impl Workspace {
                 .cursor_pointer()
                 .justify_center()
                 .hover(move |s| s.bg(rgb(p.hover)))
-                .child(icon(if plus { "M6 15l6-6 6 6" } else { DOWN }, 11., p.sub))
+                .child(icon(if plus { "ChevronUp" } else { DOWN }, 11., p.sub))
                 .on_click(cx.listener(move |ui, _, _, cx| {
                     ui.set_font_size(mono, if plus { value + 1 } else { value - 1 }, cx)
                 }))
@@ -697,7 +708,7 @@ impl Workspace {
         let state = &self.preferences.controls;
         let active = state.active == Some(field);
         let stepper = col().flex_none().children([true, false].map(|up| {
-            let glyph = if up { "M6 15l6-6 6 6" } else { DOWN };
+            let glyph = if up { "ChevronUp" } else { DOWN };
             row()
                 .id(("hook-step", key as usize * 2 + usize::from(up)))
                 .w(px(19.))
@@ -870,6 +881,7 @@ pub(super) fn floating(menu: gpui::Stateful<Div>) -> Div {
                     Anchor::BottomLeft,
                 )
                 .offset(point(px(0.), px(4.)))
+                .snap_to_window_with_margin(px(8.))
                 .child(menu),
         )
         .with_priority(4),

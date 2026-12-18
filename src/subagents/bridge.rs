@@ -682,8 +682,8 @@ impl Workspace {
         }
         let error = match status {
             S::Conflict => self.t(
-                "发现其他路径或已修改的 FarDock 命令，请手动检查后刷新。",
-                "Different or modified FarDock commands. Inspect manually, then refresh.",
+                "发现其他路径或已修改的 CLI-Manager 命令，请手动检查后刷新。",
+                "Different or modified CLI-Manager commands. Inspect manually, then refresh.",
             ),
             S::Missing => self.t(
                 "找不到配置目录。请选择已有本机目录或 WSL 用户目录。",
@@ -738,11 +738,7 @@ impl Workspace {
                             ("primary-paths", i),
                             self.t("查看配置路径", "View config paths"),
                         )
-                        .child(icon(
-                            if paths { "M6 15l6-6 6 6" } else { DOWN },
-                            13.,
-                            p.muted,
-                        ))
+                        .child(icon(if paths { "ChevronUp" } else { DOWN }, 13., p.muted))
                         .on_click(cx.listener(move |ui, _, _, cx| {
                             ui.agents.primary_paths[i] = !paths;
                             cx.notify();

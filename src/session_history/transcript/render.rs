@@ -10,25 +10,13 @@ const PART: usize = 16 * 1024;
 impl Kind {
     fn appearance(self, ui: &Workspace, p: Theme) -> (&'static str, &'static str, u32) {
         match self {
-            Self::User => (
-                ui.t("用户", "User"),
-                "M17 8a5 5 0 11-10 0 5 5 0 0110 0 M4 22v-2a8 5 0 0116 0v2",
-                p.blue,
-            ),
-            Self::Assistant => (
-                ui.t("助手", "Assistant"),
-                "M12 2v4 M4 6h16v14H4z M8 12h1 M15 12h1 M1 10v5 M23 10v5 M10 16h4",
-                p.green,
-            ),
+            Self::User => (ui.t("用户", "User"), "UserRound", p.blue),
+            Self::Assistant => (ui.t("助手", "Assistant"), "Bot", p.green),
             Self::Call => (ui.t("工具调用", "Tool call"), TERMINAL, p.accent),
             Self::Result => (ui.t("工具结果", "Tool result"), CODE, p.sub),
             Self::Change => (ui.t("文件变更", "File change"), FILE, p.green),
             Self::Task => (ui.t("子任务", "Subtask"), BRANCH, p.accent),
-            Self::Error => (
-                ui.t("异常", "Error"),
-                "M12 2l10 18H2z M12 9v4 M12 16v1",
-                p.red,
-            ),
+            Self::Error => (ui.t("异常", "Error"), "AlertTriangle", p.red),
             Self::Context => (ui.t("模型", "Model"), GRID, p.muted),
         }
     }
@@ -351,7 +339,9 @@ impl Workspace {
                     })),
             );
         let border = if chat && user {
-            crate::settings::mix(p.line, p.green, 56)
+            crate::settings::mix(p.panel, p.green, 48)
+        } else if chat {
+            crate::settings::mix(p.panel, p.line, 32)
         } else {
             p.line
         };
@@ -365,7 +355,8 @@ impl Workspace {
             .py(px(8.))
             .gap(px(5.))
             .border_1()
-            .rounded(px(if chat { 6. } else { 10. }))
+            .rounded(px(if chat { 7. } else { 10. }))
+            .when(chat, |card| card.shadow_sm())
             .border_color(rgb(if focus {
                 p.accent
             } else if matched {
@@ -374,7 +365,7 @@ impl Workspace {
                 border
             }))
             .bg(rgb(if chat && user {
-                crate::settings::mix(p.panel, p.green, 35)
+                crate::settings::mix(p.panel, p.green, 43)
             } else {
                 p.panel
             }));
@@ -482,12 +473,16 @@ impl Workspace {
                     .bg(rgb(crate::settings::mix(p.panel, ink, 12)))
                     .border_1()
                     .border_color(rgb(p.line))
-                    .child(icon(glyph, 21., ink))
+                    .overflow_hidden()
+                    .child(crate::artwork::image(
+                        if user { "history/user" } else { "history/ai" },
+                        32.,
+                    ))
             };
             let stack = col()
                 .min_w_0()
                 .max_w(px(780.))
-                .gap(px(4.))
+                .gap(px(8.))
                 .when(user, |el| el.items_end())
                 .when(!user, |el| el.items_start())
                 .child(header)
@@ -495,9 +490,9 @@ impl Workspace {
             return row()
                 .w_full()
                 .items_start()
-                .gap(px(9.))
-                .px(px(10.))
-                .py(px(8.))
+                .gap(px(11.))
+                .px(px(17.))
+                .py(px(10.))
                 .when(user, |line| line.justify_end())
                 .when(!user, |line| line.child(avatar()))
                 .child(

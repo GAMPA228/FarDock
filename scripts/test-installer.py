@@ -23,10 +23,10 @@ class Sandbox:
         self.root = root.resolve()
         self.base = "Software\\FarDockQA_" + uuid.uuid4().hex
         self.key = self.base + r"\Uninstall"
-        self.start = root / "Start.lnk"
+        self.start = root / "Start" / "CLI-Manager.lnk"
         self.desktop = root / "Desktop.lnk"
         self.target = root / "测试 目录"
-        self.setup = root / "FarDock_1.3.7_x64-setup.exe"
+        self.setup = root / "CLI-Manager_1.5.4_x64-setup.exe"
 
     def build(self, binary):
         source = ROOT / "packaging"
@@ -34,12 +34,13 @@ class Sandbox:
         for field, value in [
             ("REGKEY", self.key),
             ("VERB", self.base + r"\Explorer"),
+            ("LINK_DIR", self.start.parent),
             ("LINK", self.start),
             ("DESK", self.desktop),
         ]:
             line = next(s for s in script.splitlines() if s.startswith("!define " + field + " "))
             script = script.replace(line, f'!define {field} "{value}"')
-        script = script.replace(r"..\assets\fardock.ico", str(ROOT / "assets/fardock.ico"))
+        script = script.replace(r"..\assets\app.ico", str(ROOT / "assets/app.ico"))
         script = script.replace("SetCompressor /SOLID lzma", "SetCompressor /SOLID zlib")
         for name in ("integration.nsh", "wizard.nsh"):
             script = script.replace(f'!include "{name}"', (source / name).read_text(encoding="utf-8"))
@@ -53,7 +54,7 @@ class Sandbox:
         test = self.root / "test.nsi"
         test.write_text(script, encoding="utf-8")
         subprocess.run([
-            NSIS, "/V2", "/INPUTCHARSET", "UTF8", "/DVERSION=1.3.7",
+            NSIS, "/V2", "/INPUTCHARSET", "UTF8", "/DVERSION=1.5.4",
             "/DOUTPUT=" + str(self.setup), "/DEXE=" + str(binary),
             "/DNOTICES=" + str(ROOT / "Cargo.toml"), test,
         ], check=True, timeout=60)
@@ -76,14 +77,14 @@ class Sandbox:
             assert (self.target / "data/.fardock-install-data").read_bytes() == b"FarDock"
             for path, arg in [(r"\shell", "%1"), (r"\Background\shell", "%V")]:
                 value = self.read("", r"\Explorer" + path + r"\FarDock\command")
-                assert value == f'"{self.target}\\fardock.exe" --open-terminal "{arg}\\."', value
+                assert value == f'"{self.target}\\cli-manager.exe" --open-terminal "{arg}\\."', value
 
     def uninstall(self):
         exe = self.target / "uninstall.exe"
         assert self.read("InstallLocation") == str(self.target)
         subprocess.run(f'"{exe}" /S _?={self.target}', check=True, timeout=45)
         exe.unlink(missing_ok=True)
-        assert not self.read("InstallLocation") and not (self.target / "fardock.exe").exists()
+        assert not self.read("InstallLocation") and not (self.target / "cli-manager.exe").exists()
         for path in (r"\shell", r"\Background\shell"):
             assert not self.read("", r"\Explorer" + path + r"\FarDock\command")
 

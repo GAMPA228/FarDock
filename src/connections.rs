@@ -1,29 +1,24 @@
-//! SSH 主机只保存连接地址。代理仅注入新建本机内置终端，不改系统或父进程环境。
-mod endpoint;
+mod panel;
 mod proxy;
-mod proxy_page;
 mod view;
 
 use crate::model::{Language, Tool};
-use anyhow::Result;
-use proxy::{Proxy, merge_no_proxy, validate_proxy};
-pub(crate) use proxy_page::ProxyPage;
+use anyhow::{Result, ensure};
+pub(crate) use panel::{Mode, ProxyDraft, ProxyPanel};
+pub(crate) use proxy::upgrade_proxy;
+use proxy::{Endpoint, Proxy};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 pub(crate) use view::ConnectionEditor;
 
 const HOST_LIMIT: usize = 128;
+pub(crate) const PROXY_KEYS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Connections {
     pub hosts: Vec<Host>,
     global: Proxy,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    global_disabled: bool,
-    // 停用且尚未填写地址时也可预先保存 NO_PROXY；有地址后随端点存储。
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pending_bypass: String,
     cli: BTreeMap<String, Proxy>,
 }
 
@@ -100,19 +95,44 @@ impl Host {
         Ok(args)
     }
 }
-
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
 pub enum ProjectProxy {
     #[default]
     Follow,
     System,
     Global,
     Direct,
+    Custom(Endpoint),
+}
+
+impl ProjectProxy {
+    pub(crate) fn valid(&self) -> bool {
+        !matches!(self, Self::Custom(endpoint) if !endpoint.valid())
+    }
 }
 
 impl Connections {
     pub(crate) fn host(&self, name: &str) -> Option<&Host> {
         self.hosts.iter().find(|host| host.name == name)
+    }
+
+    pub(crate) fn for_project(&self, mode: &ProjectProxy) -> Self {
+        let global = match mode {
+            ProjectProxy::Custom(endpoint) => Proxy::Custom(endpoint.clone()),
+            ProjectProxy::Direct => Proxy::Direct,
+            ProjectProxy::System => Proxy::Inherit,
+            _ => self.global.clone(),
+        };
+        let cli = if *mode == ProjectProxy::Follow {
+            self.cli.clone()
+        } else {
+            Default::default()
+        };
+        Self {
+            hosts: vec![],
+            global,
+            cli,
+        }
     }
 
     // 只解析用户主动粘贴的四种字段；不读取 ~/.ssh，不执行 Include、Match 或代理命令。
@@ -188,13 +208,69 @@ impl Connections {
                 host.check(Language::English).is_ok() && names.insert(host.name.to_lowercase())
             })
             && self.global.valid()
-            && (self.pending_bypass.is_empty()
-                || (matches!(self.global, Proxy::Inherit)
-                    && proxy::valid_bypass(&self.pending_bypass)))
-            && self
-                .cli
-                .iter()
-                .all(|(id, rule)| Tool::CLIS.iter().any(|t| t.proxy_id() == id) && rule.valid())
+            && self.cli.iter().all(|(id, rule)| {
+                Tool::CLIS.iter().any(|t| t.proxy_id() == id)
+                    && !matches!(rule, Proxy::Disabled(_))
+                    && rule.valid()
+            })
+    }
+
+    fn rule(&self, tool: Option<Tool>) -> &Proxy {
+        match tool {
+            None => &self.global,
+            Some(tool) => self.cli.get(tool.proxy_id()).unwrap_or(&Proxy::Inherit),
+        }
+    }
+
+    fn effective(&self, tool: Tool) -> &Proxy {
+        match self.rule(Some(tool)) {
+            Proxy::Inherit => &self.global,
+            rule => rule,
+        }
+    }
+
+    pub(crate) fn apply(&self, tool: Tool, env: &mut HashMap<String, String>) -> Result<()> {
+        if matches!(tool, Tool::Ssh | Tool::CustomShell(_)) {
+            return Ok(());
+        }
+        self.apply_rule(
+            tool,
+            env,
+            !cfg!(windows) || matches!(tool, Tool::GitBash | Tool::Wsl),
+        )
+    }
+
+    pub(crate) fn apply_rule(
+        &self,
+        tool: Tool,
+        env: &mut HashMap<String, String>,
+        case_sensitive: bool,
+    ) -> Result<()> {
+        let proxy = self.effective(tool);
+        ensure!(proxy.valid(), "Invalid CLI proxy settings");
+        // 传入的是项目显式环境；Windows 忽略键名大小写。重复键不得随机决定优先级。
+        let mut explicit = [false; 4];
+        for name in env.keys() {
+            if let Some(index) = PROXY_KEYS.iter().position(|k| name.eq_ignore_ascii_case(k)) {
+                ensure!(!explicit[index], "Duplicate project proxy variable");
+                explicit[index] = true;
+            }
+        }
+        let (url, bypass) = match proxy {
+            Proxy::Inherit | Proxy::Disabled(_) => return Ok(()),
+            Proxy::Direct => (String::new(), String::new()),
+            Proxy::Custom(endpoint) => (endpoint.full_url()?, proxy::merge(&endpoint.bypass)),
+        };
+        for (index, key) in PROXY_KEYS.into_iter().enumerate() {
+            if !explicit[index] {
+                let value = if index == 3 { &bypass } else { &url };
+                env.insert(key.into(), value.clone());
+                if case_sensitive {
+                    env.insert(key.to_ascii_lowercase(), value.clone());
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -278,5 +354,66 @@ mod tests {
         assert_eq!(restored.hosts, settings.hosts);
         settings.hosts.push(sample_host());
         assert!(!settings.valid());
+    }
+
+    #[test]
+    fn explicit_variables_override_cli_then_global_in_new_terminals() {
+        let mut settings = Connections::default();
+        let mut env = HashMap::new();
+        settings.apply(Tool::Codex, &mut env).unwrap();
+        assert!(env.is_empty());
+        settings.global = Proxy::Custom(Endpoint {
+            url: "http://127.0.0.1:9000".into(),
+            bypass: "localhost".into(),
+            ..Default::default()
+        });
+        settings.cli.insert("codex".into(), Proxy::Direct);
+        settings.apply(Tool::Cmd, &mut env).unwrap();
+        assert_eq!(env["HTTP_PROXY"], "http://127.0.0.1:9000");
+        env.clear();
+        settings.apply(Tool::Codex, &mut env).unwrap();
+        assert_eq!(env["HTTP_PROXY"], "");
+        assert_eq!(env["NO_PROXY"], "");
+        let mut env = HashMap::from([("https_proxy".into(), "http://localhost:1080".into())]);
+        settings.apply(Tool::Claude, &mut env).unwrap();
+        assert_eq!(env["ALL_PROXY"], "http://127.0.0.1:9000");
+        assert_eq!(env["NO_PROXY"], "localhost,127.0.0.1,::1");
+        assert_eq!(env["https_proxy"], "http://localhost:1080");
+        assert!(!env.contains_key("HTTPS_PROXY"));
+        env.insert("HTTPS_PROXY".into(), "duplicate".into());
+        assert!(settings.apply(Tool::Claude, &mut env).is_err());
+    }
+
+    #[test]
+    fn proxy_endpoints_reject_credentials_and_non_authority_parts() {
+        let endpoint = |raw: &str| {
+            Endpoint {
+                url: raw.into(),
+                ..Default::default()
+            }
+            .valid()
+        };
+        for raw in [
+            "https://proxy.invalid",
+            "http://127.0.0.1:8000",
+            "socks5://localhost:1080",
+            "socks5://localhost",
+            "http://[::1]:8000/",
+        ] {
+            assert!(endpoint(raw));
+        }
+        for raw in [
+            "http://@localhost",
+            "http://user:example@localhost:3128",
+            "http://example.invalid:0",
+            "http://proxy.invalid/a",
+            "http://proxy.invalid/?q",
+            "https://proxy.invalid#part",
+            "file:///a",
+            "http://bad\nname",
+            "http://localhost:/",
+        ] {
+            assert!(!endpoint(raw));
+        }
     }
 }

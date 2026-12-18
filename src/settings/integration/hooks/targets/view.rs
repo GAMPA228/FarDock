@@ -453,7 +453,7 @@ impl Workspace {
             let start = Instant::now();
             let ok = cx
                 .background_executor()
-                .spawn(async move { delivery::send(&t, "FarDock Test", 3, &|| true) })
+                .spawn(async move { delivery::send(&t, "CLI-Manager Test", 3, &|| true) })
                 .await;
             let _ = this.update(cx, |ui, cx| {
                 if ui.hook_editor.testing.as_ref() != Some(&id) {
@@ -869,7 +869,7 @@ impl Workspace {
         let add = self.hook_editor.add;
         let full = targets.items.len() >= LIMIT;
         let summary = self.t(
-            "FarDock 收到 Hook 后异步批量通知外部平台；只发送摘要和事件图标，不发送 Prompt、终端输出或绝对路径。",
+            "CLI-Manager 收到 Hook 后异步批量通知外部平台；只发送摘要和事件图标，不发送 Prompt、终端输出或绝对路径。",
             "Send only event icons and summaries asynchronously, never prompts, terminal output or absolute paths.",
         );
         let title = self.t("三方 Hook 通知", "Third-party Hook Notifications");

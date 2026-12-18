@@ -14,15 +14,19 @@ ManifestDPIAware true
 !include "Win\COM.nsh"
 
 !ifdef DEV
-  !define APP "FarDock Dev"
+  !define APP "CLI-Manager Dev"
+  !define INSTALL_ID "FarDock Dev"
 !else
-  !define APP "FarDock"
+  !define APP "CLI-Manager"
+  !define INSTALL_ID "FarDock"
 !endif
-!define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
+!define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INSTALL_ID}"
+!define EXE_NAME "cli-manager.exe"
 !define MARKER ".fardock-install-data"
 Var ExistingDir
-!define LINK "$SMPROGRAMS\${APP}.lnk"
-!define DESK "$DESKTOP\${APP}.lnk"
+!define LINK_DIR "$SMPROGRAMS\${APP} (GPUI)"
+!define LINK "${LINK_DIR}\${APP}.lnk"
+!define DESK "$DESKTOP\${APP} (GPUI).lnk"
 !define VERB "Software\Classes\Directory"
 Var Passive
 Var Update
@@ -34,15 +38,15 @@ Var Alternative
 Var Reinstall
 Var DeleteChoice
 Var DeleteData
-!define MUI_ICON "..\assets\fardock.ico"
-!define MUI_UNICON "..\assets\fardock.ico"
+!define MUI_ICON "..\assets\app.ico"
+!define MUI_UNICON "..\assets\app.ico"
 Name "${APP} ${VERSION}"
 InstallDir ""
 OutFile "${OUTPUT}"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileDescription" "${APP} Setup"
-VIAddVersionKey "LegalCopyright" "FarDock contributors"
+VIAddVersionKey "LegalCopyright" "CLI-Manager contributors"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 
@@ -71,10 +75,10 @@ LangString Unsupported ${LANG_ENGLISH} "This package requires 64-bit Windows."
 LangString Unsupported ${LANG_SIMPCHINESE} "此安装包需要 64 位 Windows。"
 LangString Conflict ${LANG_ENGLISH} "Unsafe or unrelated installation folder, data folder or shortcut. Use an empty, local folder without links."
 LangString Conflict ${LANG_SIMPCHINESE} "安装目录、数据目录或快捷方式不安全或不属于当前安装。请使用不含链接的本地空目录。"
-LangString OtherFile ${LANG_ENGLISH} "The selected folder contains an unrelated item: $2. Choose a separate FarDock folder. FarDock installers can stay in it."
-LangString OtherFile ${LANG_SIMPCHINESE} "所选目录中还有其他文件或文件夹：$2。请选择 FarDock 专用目录，FarDock 安装包可以留在里面。"
-LangString Busy ${LANG_ENGLISH} "Cannot replace FarDock. Close the running application and try again."
-LangString Busy ${LANG_SIMPCHINESE} "无法更新 FarDock 文件，请退出应用后重试。"
+LangString OtherFile ${LANG_ENGLISH} "The selected folder contains an unrelated item: $2. Choose a separate ${APP} (GPUI) folder. Installers can stay in it."
+LangString OtherFile ${LANG_SIMPCHINESE} "所选目录中还有其他文件或文件夹：$2。请选择 ${APP} (GPUI) 专用目录，安装包可以留在里面。"
+LangString Busy ${LANG_ENGLISH} "Cannot replace ${APP}. Close the running application and try again."
+LangString Busy ${LANG_SIMPCHINESE} "无法更新 ${APP} 文件，请退出应用后重试。"
 
 LangString Kept ${LANG_ENGLISH} "Some data was retained. Check $INSTDIR\data for links or locked files."
 LangString Kept ${LANG_SIMPCHINESE} "部分数据已保留，请检查 $INSTDIR\data 中的链接或占用文件。"
@@ -140,9 +144,9 @@ Function ${PREFIX}CheckDataOwner
   FileRead $1 $0
   FileClose $1
   IfErrors invalid
-  StrLen $1 "${APP}"
+  StrLen $1 "${INSTALL_ID}"
   StrCmp $2 $1 0 invalid
-  StrCmpS $0 "${APP}" 0 invalid
+  StrCmpS $0 "${INSTALL_ID}" 0 invalid
   ClearErrors
   Return
   invalid:
@@ -159,11 +163,10 @@ Function CheckSetupFile
   IntOp $0 $0 & 0x410
   IntCmp $0 0 +1 reject reject
   StrCmp $2 "fardock.exe" reject
+  StrCmp $2 "${EXE_NAME}" reject
   StrCmp $2 "uninstall.exe" reject
   StrCmp $2 "THIRD-PARTY-NOTICES.txt" reject
   StrCmp "$INSTDIR\$2" "$EXEPATH" accept
-  StrCpy $0 $2 8
-  StrCmp $0 "FarDock_" 0 reject
   StrCpy $0 $2 "" -10
   StrCmp $0 "-setup.exe" 0 reject
   ${GetFileVersion} "$INSTDIR\$2" $0
@@ -174,6 +177,8 @@ Function CheckSetupFile
   StrCpy $0 $0 -2
   StrCmp $2 "FarDock_$0_x64-setup.exe" accept
   StrCmp $2 "FarDock_$0_x64-dev-setup.exe" accept
+  StrCmp $2 "CLI-Manager_$0_x64-setup.exe" accept
+  StrCmp $2 "CLI-Manager_$0_x64-dev-setup.exe" accept
   reject:
   SetErrors
   Return
@@ -240,6 +245,7 @@ Section
   upgrade:
   ; Upgrades must not redirect writes through a replaced program or shortcut.
   !insertmacro CheckPayload "$INSTDIR\fardock.exe"
+  !insertmacro CheckPayload "$INSTDIR\${EXE_NAME}"
   !insertmacro CheckPayload "$INSTDIR\uninstall.exe"
   !insertmacro CheckPayload "$INSTDIR\THIRD-PARTY-NOTICES.txt"
   data:
@@ -255,7 +261,7 @@ Section
   System::Call 'kernel32::CreateFileW(w "$INSTDIR\data\${MARKER}", i 0x40000000, i 0, p 0, i 1, i 0x80, p 0) p.r1'
   StrCmp $1 -1 conflict
   ClearErrors
-  FileWrite $1 "${APP}"
+  FileWrite $1 "${INSTALL_ID}"
   FileClose $1
   IfErrors conflict
   verify:
@@ -281,14 +287,14 @@ Section
   IfErrors conflict
   write:
   ClearErrors
-  File /oname=fardock.exe "${EXE}"
+  File /oname=${EXE_NAME} "${EXE}"
   File /oname=THIRD-PARTY-NOTICES.txt "${NOTICES}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   IfErrors conflict
   WriteRegStr HKCU "${REGKEY}" "DisplayName" "${APP}"
   WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${REGKEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\fardock.exe"
+  WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\${EXE_NAME}"
   WriteRegStr HKCU "${REGKEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${REGKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${REGKEY}" "NoRepair" 1
@@ -377,7 +383,7 @@ Section "Uninstall"
   IfErrors conflict
   SetOutPath "$TEMP"
   ClearErrors
-  Delete "$INSTDIR\fardock.exe"
+  Delete "$INSTDIR\${EXE_NAME}"
   ${If} ${Errors}
     MessageBox MB_ICONSTOP|MB_OK "$(Busy)" /SD IDOK
     Abort

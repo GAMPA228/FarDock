@@ -36,7 +36,7 @@ pub(crate) fn validate_target(tool: Tool, target: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn shell_env(tool: Tool, vars: &mut HashMap<String, String>) {
+pub(super) fn shell_env(tool: Tool, vars: &mut HashMap<String, String>) -> Vec<&'static str> {
     if tool == Tool::GitBash {
         // Git for Windows 的登录脚本默认会跳回 HOME。
         vars.insert("CHERE_INVOKING".into(), "1".into());
@@ -59,6 +59,29 @@ pub(super) fn shell_env(tool: Tool, vars: &mut HashMap<String, String>) {
         names.extend(inherited.map(str::to_owned));
         vars.insert("WSLENV".into(), names.join(":"));
     }
+    let mut aliases = Vec::new();
+    if cfg!(windows) && matches!(tool, Tool::GitBash | Tool::Wsl) {
+        for key in crate::connections::PROXY_KEYS {
+            if vars.contains_key(key) && vars.remove(&key.to_ascii_lowercase()).is_some() {
+                aliases.push(key);
+            }
+        }
+    }
+    aliases
+}
+
+pub(super) fn git_bash_with_proxy(project: &Path, aliases: &[&str]) -> Result<tty::Shell> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let program = quoted_program(&program_path(project, Tool::GitBash, &path)?)?;
+    let mut command = String::new();
+    for key in aliases {
+        command.push_str(&format!("export {}=${key}; ", key.to_ascii_lowercase()));
+    }
+    command.push_str("exec /bin/bash --login -i");
+    Ok(tty::Shell::new(
+        program,
+        vec!["-c".into(), quote_arg(&command)],
+    ))
 }
 
 pub(super) fn shell(
@@ -288,7 +311,7 @@ fn cli_shell(bin: &Path, tool: Tool, target: Option<&str>, extra: &[String]) -> 
 mod tests {
     #[cfg(windows)]
     #[test]
-    fn saved_proxy_reaches_local_shells_and_cli_but_status_only_reaches_cli() -> Result<()> {
+    fn saved_proxy_reaches_new_terminals_and_status_only_reaches_codex() -> Result<()> {
         use super::super::{Runtime, Session};
         use crate::model::Settings;
         use std::time::{Duration, Instant};
@@ -313,7 +336,7 @@ mod tests {
             home: None,
             lang: Language::English,
             custom_shell: None,
-            connections: saved.connections.for_project(project.proxy),
+            connections: saved.connections.for_project(&project.proxy),
             history: saved.appearance.scrollback(),
             status: saved.appearance.status_line(Tool::Codex),
         };
@@ -322,7 +345,6 @@ mod tests {
         let mut args = Vec::new();
         runtime.configure(Tool::Cmd, &mut args, &mut env)?;
         assert_eq!(env["HTTP_PROXY"], "http://127.0.0.1:7788");
-        assert_eq!(env["NO_PROXY"], "localhost,127.0.0.1,::1");
         assert!(args.is_empty());
         env.clear();
         let config_dir = tmp.path().join(".codex");
@@ -547,7 +569,15 @@ mod tests {
             assert_eq!(vars["WSLENV"].split(':').filter(|e| *e == name).count(), 1);
         }
         assert!(!vars["WSLENV"].contains("test value"));
-        assert!(!vars["WSLENV"].contains("proxy.invalid"));
+        if cfg!(windows) {
+            vars.insert("HTTP_PROXY".into(), "proxy".into());
+            vars.insert("http_proxy".into(), "proxy".into());
+            assert_eq!(shell_env(Tool::Wsl, &mut vars), ["HTTP_PROXY"]);
+            assert!(!vars.contains_key("http_proxy"));
+            for name in ["HTTP_PROXY", "http_proxy"] {
+                assert!(vars["WSLENV"].split(':').any(|entry| entry == name));
+            }
+        }
         shell_env(Tool::GitBash, &mut vars);
         assert_eq!(vars["CHERE_INVOKING"], "1");
         Ok(())

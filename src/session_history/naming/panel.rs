@@ -7,8 +7,8 @@ use crate::{
 };
 use gpui::{ClipboardItem, Context, Div, FontWeight, Keystroke, div, prelude::*, px, rgb};
 
-const STARS: &str = "M10 3l2.8 7.2L20 13l-7.2 2.8L10 23l-2.8-7.2L0 13l7.2-2.8Z M19 1v6 M16 4h6";
-const DOWN: &str = "M6 9l6 6 6-6";
+const STARS: &str = "Sparkles";
+const DOWN: &str = "ChevronDown";
 
 impl Workspace {
     pub(crate) fn reset_naming_panel(&mut self) {
@@ -369,7 +369,7 @@ impl Workspace {
         let title = row()
             .gap(px(8.))
             .flex_wrap()
-            .child(icon(STARS, 17., p.accent))
+            .child(p.home(STARS, 17., p.accent))
             .child(
                 text(
                     self.t("历史会话智能命名", "Smart session titles"),
@@ -507,11 +507,19 @@ impl Workspace {
         let action = if exists {
             self.t("重新生成标题", "Regenerate title")
         } else {
-            self.t("生成标题", "Generate title")
+            self.t("生成智能标题", "Generate title")
         };
         row().child(
-            p.icon_button("generate-session-title", STARS)
-                .tooltip(p.tip(action))
+            p.button("generate-session-title", "")
+                .h(px(28.))
+                .px(px(8.))
+                .gap(px(5.))
+                .bg(rgb(p.panel))
+                .rounded(px(10.))
+                .border_0()
+                .text_color(rgb(p.accent))
+                .child(icon(STARS, 13., p.accent))
+                .child(action)
                 .on_click(cx.listener(move |ui, _, _, cx| ui.generate_title(id, false, cx))),
         )
     }

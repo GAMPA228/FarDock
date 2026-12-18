@@ -12,7 +12,7 @@ pub(crate) mod cli_home;
 mod shells;
 mod tree;
 
-pub(crate) const VERSION: u8 = 10;
+pub(crate) const VERSION: u8 = 11;
 
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Language {
@@ -51,6 +51,7 @@ pub enum Tool {
     Gemini,
     Copilot,
     Cline,
+    Omp,
     ZCode,
     // SSH lives only in an open tab, never as a persisted CLI or shell.
     #[serde(skip)]
@@ -65,7 +66,7 @@ impl Tool {
         Self::Pwsh,
         Self::Wsl,
     ];
-    pub const CLIS: [Self; 13] = [
+    pub const CLIS: [Self; 14] = [
         Self::Claude,
         Self::Codex,
         Self::Pi,
@@ -78,6 +79,7 @@ impl Tool {
         Self::Gemini,
         Self::Copilot,
         Self::Cline,
+        Self::Omp,
         Self::ZCode,
     ];
 
@@ -105,6 +107,7 @@ impl Tool {
             Self::Gemini => "gemini",
             Self::Copilot => "copilot",
             Self::Cline => "cline",
+            Self::Omp => "omp",
             Self::ZCode => "zcode",
             Self::Ssh => "ssh",
         }
@@ -146,6 +149,7 @@ impl Tool {
             Self::Gemini => "Gemini CLI",
             Self::Copilot => "GitHub Copilot CLI",
             Self::Cline => "Cline CLI",
+            Self::Omp => "Oh My Pi",
             Self::ZCode => "ZCode",
             Self::Ssh => "SSH",
         }
@@ -159,6 +163,8 @@ pub struct Folder {
     pub parent: Option<u64>,
     #[serde(default)]
     pub collapsed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     #[serde(default)]
     pub color: Option<u32>,
 }
@@ -170,6 +176,8 @@ pub struct Project {
     pub path: PathBuf,
     #[serde(default)]
     pub parent: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     #[serde(default)]
     pub color: Option<u32>,
     #[serde(default)]
@@ -242,11 +250,16 @@ pub struct Launch {
     pub when: String,
 }
 
+pub(crate) const SIDEBAR_MIN: u16 = 168;
+pub(crate) const SIDEBAR_MAX: u16 = 500;
+
 // Missing values restore the original left sidebar, right tools and top tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct WorkspaceLayout {
     pub sidebar_hidden: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_collapsed: Option<bool>,
     pub sidebar_right: bool,
     pub panel_hidden: bool,
     pub panel_left: bool,
@@ -337,7 +350,7 @@ impl Default for Settings {
             panel: None,
             workspace_layout: Default::default(),
             file_ignored: Default::default(),
-            left_width: 288,
+            left_width: 248,
             right_width: 330,
             last: None,
             history: vec![],
@@ -373,13 +386,10 @@ pub fn config_file() -> Result<PathBuf> {
 
 #[test]
 fn portable_storage_follows_the_program_not_the_working_directory() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let exe = root.path().join("应用").join("fardock.exe");
-    assert_eq!(storage_root(&exe, None)?, root.path().join("应用/data"));
-    assert_eq!(
-        storage_root(&exe, Some(root.path().to_owned()))?,
-        root.path()
-    );
+    let root = std::env::current_dir()?.join("应用 测试");
+    let exe = root.join("cli-manager.exe");
+    assert_eq!(storage_root(&exe, None)?, root.join("data"));
+    assert_eq!(storage_root(&exe, Some(root.clone()))?, root);
     assert!(storage_root(&exe, Some("relative".into())).is_err());
     Ok(())
 }
@@ -438,6 +448,9 @@ impl Settings {
         let mut raw: serde_json::Value = serde_json::from_slice(bytes)?;
         let format = version(&raw)?;
         crate::provider::upgrade_keys(&mut raw, format)?;
+        if format <= 10 {
+            crate::connections::upgrade_proxy(&mut raw)?;
+        }
         let mut state: Self = match format {
             1 => from_legacy(raw)?,
             2 => Self::from_grouped(raw)?,
@@ -446,7 +459,7 @@ impl Settings {
         };
         state.version = VERSION;
         state.font_size = state.font_size.clamp(8, 32);
-        state.left_width = state.left_width.clamp(196, 400);
+        state.left_width = state.left_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         state.right_width = state.right_width.clamp(272, 820);
         state.history_width = state.history_width.clamp(240, 540);
         state.sequence = state.validate()?;
@@ -503,6 +516,7 @@ impl Settings {
         for project in &self.projects {
             ensure!(
                 project.path.is_absolute()
+                    && project.proxy.valid()
                     && !project.name.trim().is_empty()
                     && project.color.is_none_or(|rgb| rgb <= 0xffffff)
                     && project
@@ -715,6 +729,7 @@ impl Settings {
                 name: folder_name(&path),
                 path,
                 parent: None,
+                icon: None,
                 color: None,
                 pinned: false,
                 tool: None,
@@ -870,7 +885,7 @@ mod tests {
             Tool::CLIS.map(Tool::command),
             [
                 "claude", "codex", "pi", "agy", "grok", "dsh-tui", "opencode", "kimi", "qwen",
-                "gemini", "copilot", "cline", "zcode",
+                "gemini", "copilot", "cline", "omp", "zcode",
             ]
         );
         let mut ids = BTreeSet::new();
@@ -1177,7 +1192,7 @@ mod tests {
     fn damaged_and_future_settings_are_not_defaults() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let file = temp.path().join("state.json");
-        for bytes in ["{", r#"{"version":11}"#] {
+        for bytes in ["{", r#"{"version":12}"#] {
             fs::write(&file, bytes)?;
             assert!(Settings::load(&file).is_err());
             assert_eq!(fs::read_to_string(&file)?, bytes);

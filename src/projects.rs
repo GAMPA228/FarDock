@@ -7,6 +7,7 @@ use gpui::{Pixels, Point, anchored, deferred, prelude::*, px, rgb};
 use std::path::Path;
 
 pub struct Menu {
+    pub(crate) quick: Option<crate::templates::QuickTarget>,
     pub(crate) tasks: bool,
     pub target: u64,
     pub(crate) layout: Option<usize>,
@@ -20,6 +21,7 @@ pub struct Menu {
 impl Menu {
     pub(crate) fn layout() -> Self {
         Self {
+            quick: None,
             tasks: false,
             target: 0,
             layout: Some(0),
@@ -281,6 +283,7 @@ impl Workspace {
     pub fn popup(&mut self, id: u64, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.reset_input();
         self.menu = Some(Menu {
+            quick: None,
             tasks: false,
             target: id,
             layout: None,
@@ -305,7 +308,7 @@ impl Workspace {
         }
     }
 
-    pub fn menu_key(&mut self, key: &str, viewport: f32, cx: &mut Context<Self>) {
+    pub fn menu_key(&mut self, key: &str, window: &gpui::Window, cx: &mut Context<Self>) {
         if self.menu.as_ref().is_some_and(|m| m.tasks) {
             if key == "escape" {
                 self.menu = None;
@@ -318,7 +321,7 @@ impl Workspace {
             return;
         }
         if self.menu.as_ref().is_some_and(|m| m.layout.is_some()) {
-            self.layout_key(key, viewport, cx);
+            self.layout_key(key, window, cx);
             return;
         }
         if self.menu.as_ref().is_some_and(|m| m.tab.is_some()) {
@@ -390,6 +393,63 @@ impl Workspace {
                         )
                 }),
         )
+    }
+
+    fn icon_choices(&self, id: u64, theme: Theme, cx: &Context<Self>) -> gpui::Div {
+        let current = self
+            .prefs
+            .folder(id)
+            .and_then(|item| item.icon.as_deref())
+            .or_else(|| self.prefs.project(id).and_then(|item| item.icon.as_deref()));
+        let choices = crate::artwork::NODE_ICONS
+            .iter()
+            .map(|entry| Some(entry.0))
+            .chain([None]);
+        row()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(3.))
+            .p(px(4.))
+            .bg(rgb(theme.bg))
+            .rounded_md()
+            .children(choices.enumerate().map(|(index, key)| {
+                let label = match key {
+                    Some("brand-feishu") => self.t("飞书", "Feishu"),
+                    Some("brand-bilibili") => self.t("哔哩哔哩", "Bilibili"),
+                    Some("brand-xiaohongshu") => self.t("小红书", "Xiaohongshu"),
+                    Some(name) => name,
+                    None => self.t("默认图标", "Default icon"),
+                };
+                row()
+                    .id(("node-icon", index))
+                    .h(px(26.))
+                    .px(px(4.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(rgb(if current == key {
+                        theme.accent
+                    } else {
+                        theme.bg
+                    }))
+                    .hover(move |style| style.bg(rgb(theme.hover)))
+                    .tooltip(theme.tip(label))
+                    .child(if key.is_some() {
+                        crate::tree::node_icon(false, None, key, None, theme)
+                    } else {
+                        text(label, 11., theme.sub)
+                    })
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        if let Some(folder) = ui.prefs.folder_mut(id) {
+                            folder.icon = key.map(str::to_owned);
+                        } else if let Some(project) = ui.prefs.project_mut(id) {
+                            project.icon = key.map(str::to_owned);
+                        }
+                        ui.menu = None;
+                        ui.save();
+                        cx.notify();
+                    }))
+            }))
     }
 
     fn color_choices(
@@ -655,19 +715,26 @@ impl Workspace {
                     row()
                         .id(("action", action as usize))
                         .gap(px(9.))
-                        .h(px(if folder { 29. } else { 28. }))
+                        .min_h(px(30.))
+                        .py(px(4.))
                         .px(px(9.))
                         .rounded_md()
                         .flex_none()
                         .when(disabled, |e| e.opacity(0.46))
                         .when(!disabled, |e| {
                             e.cursor_pointer()
-                                .hover(move |s| s.bg(rgb(p.hover)))
+                                .hover(move |style| {
+                                    style.bg(rgb(if destructive {
+                                        crate::settings::mix(p.panel, p.red, 10)
+                                    } else {
+                                        p.hover
+                                    }))
+                                })
                                 .on_click(cx.listener(move |ui, _, _, cx| {
                                     ui.project_action(id, action, cx)
                                 }))
                         })
-                        .child(icon(glyph, 14., hue))
+                        .child(p.home(glyph, 14., hue))
                         .child(
                             text(caption, 13., if destructive { p.red } else { p.sub })
                                 .flex_1()
@@ -679,11 +746,11 @@ impl Workspace {
                 )
                 .when(action == Action::Appearance && menu.colors, |e| {
                     e.child(self.color_choices(id, mark, p, cx))
+                        .child(self.icon_choices(id, p, cx))
                 })
         });
-        let list = col()
-            .id(("project-menu", id))
-            .occlude()
+        let list = p
+            .floating_menu(("project-menu", id))
             .w(px(if self.lang() == crate::model::Language::English {
                 208.
             } else if folder {
@@ -693,12 +760,6 @@ impl Workspace {
             }))
             .max_h(px(height - 44.))
             .overflow_y_scroll()
-            .bg(rgb(p.rail))
-            .border_1()
-            .border_color(rgb(p.line))
-            .rounded_lg()
-            .shadow_lg()
-            .p(px(5.))
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                 ui.menu = None;
                 cx.notify();

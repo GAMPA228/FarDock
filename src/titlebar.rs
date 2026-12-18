@@ -1,7 +1,7 @@
 mod layout;
 
 use crate::{
-    style::{MORE, Theme, bold_icon, logo, row, text},
+    style::{Theme, logo, row, symbols, text},
     workspace::Workspace,
 };
 use gpui::{Div, FontWeight, Role, Window, WindowControlArea as Area, div, prelude::*, px, rgb};
@@ -21,16 +21,17 @@ impl Workspace {
             p.muted
         };
         let (zoom_icon, zoom_label) = if window.is_maximized() {
-            ("\u{e923}", self.t("还原", "Restore"))
+            (symbols::RESTORE, self.t("还原", "Restore"))
         } else {
-            ("\u{e922}", self.t("最大化", "Maximize"))
+            (symbols::SQUARE, self.t("最大化", "Maximize"))
         };
 
         // 命中区互不覆盖。由 Windows 处理拖动、双击、贴靠和系统按钮；
         // Close 发送 WM_CLOSE，沿用 Workspace 的 on_window_should_close 确认。
-        let control = |id: &'static str, area: Area, glyph: &'static str, label: &'static str| {
+        let control = |id: &'static str, area: Area, glyph, label: &'static str| {
             row()
                 .id(id)
+                .group(id)
                 .role(Role::Button)
                 .aria_label(label)
                 .window_control_area(area)
@@ -38,8 +39,6 @@ impl Workspace {
                 .w(px(WINDOW_BUTTON_WIDTH))
                 .h_full()
                 .justify_center()
-                .font_family("Segoe MDL2 Assets")
-                .text_size(px(10.))
                 .text_color(rgb(ink))
                 .hover(move |style| {
                     if area == Area::Close {
@@ -49,7 +48,16 @@ impl Workspace {
                     }
                 })
                 .when(area != Area::Max, |el| el.tooltip(p.tip(label)))
-                .child(glyph)
+                .child(
+                    p.status(glyph, if area == Area::Max { 12. } else { 14. }, ink)
+                        .group_hover(id, move |style| {
+                            style.text_color(rgb(if area == Area::Close {
+                                0xffffff
+                            } else {
+                                p.text
+                            }))
+                        }),
+                )
         };
         let open = self.menu.as_ref().is_some_and(|m| m.layout.is_some());
         let label = self.t("自定义工作区布局", "Customize workspace layout");
@@ -69,47 +77,50 @@ impl Workspace {
             .h(px(22.))
             .justify_center()
             .rounded(px(5.))
-            .bg(rgb(if open { p.active } else { p.panel }))
-            .when(!enabled, |el| el.opacity(0.42))
+            .when(open, |button| button.bg(rgb(p.active)))
+            .when(!enabled, |el| el.opacity(0.45))
             .when(enabled, |el| {
                 el.cursor_pointer()
                     .when(self.menu.is_none(), |el| el.tooltip(p.tip(label)))
                     .hover(move |s| s.bg(rgb(p.hover)))
+                    .active(move |style| style.bg(rgb(p.pressed)))
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         ui.menu = (!open).then(crate::projects::Menu::layout);
                         cx.notify();
                     }))
             })
-            .child(bold_icon(MORE, 15., if open { p.accent } else { p.sub }));
+            .child(p.symbol(symbols::MORE, 15.));
         row()
             .flex_none()
             .w_full()
             .h(px(HEIGHT))
-            .bg(rgb(p.rail))
-            .border_b_1()
-            .border_color(rgb(p.line))
+            .bg(rgb(if self.prefs.light { p.panel } else { p.rail }))
+            .when(self.prefs.light, |el| {
+                el.border_b_1()
+                    .border_color(rgb(crate::settings::mix(p.panel, p.line, 24)))
+            })
             .child(
                 row()
                     .flex_1()
                     .h_full()
                     .window_control_area(Area::Drag)
-                    .px(px(12.))
-                    .gap(px(7.))
-                    .child(logo(16., p.accent))
-                    .child(text("FarDock", 13., ink).font_weight(FontWeight::SEMIBOLD)),
+                    .px(px(10.))
+                    .gap(px(8.))
+                    .child(logo(16.))
+                    .child(text("CLI-Manager", 13., p.text).font_weight(FontWeight::SEMIBOLD)),
             )
             .child(layout)
             .child(control(
                 "window-min",
                 Area::Min,
-                "\u{e921}",
+                symbols::MINUS,
                 self.t("最小化", "Minimize"),
             ))
             .child(control("window-zoom", Area::Max, zoom_icon, zoom_label))
             .child(control(
                 "window-close",
                 Area::Close,
-                "\u{e8bb}",
+                symbols::X,
                 self.t("关闭", "Close"),
             ))
     }

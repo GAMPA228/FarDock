@@ -232,12 +232,11 @@ impl Workspace {
         use HookModule::*;
         match m {
             Start => (self.t("会话启动", "Session Start"), PLAY),
-            Running => (self.t("运行中", "Running"), "M2 12h5l3-9 4 18 3-9h5"),
+            Running => (self.t("运行中", "Running"), "Activity"),
             Attention if tool == Tool::Kimi => (self.t("审批生命周期", "Approval Lifecycle"), GEAR),
-            Attention if tool == Tool::Codex => (
-                self.t("需要审批", "Approval Needed"),
-                "M12 2l8 4v6q0 6-8 10-8-4-8-10V6z M12 7v5 M12 16h.1",
-            ),
+            Attention if tool == Tool::Codex => {
+                (self.t("需要审批", "Approval Needed"), "AlertTriangle")
+            }
             Attention => (self.t("待审批", "Awaiting Approval"), BELL),
             Stop => (
                 match tool {
@@ -245,17 +244,11 @@ impl Workspace {
                     Tool::Codex => self.t("完成", "Completed"),
                     _ => self.t("任务完成", "Task Completed"),
                 },
-                "M22 12a10 10 0 1 1-4-8 M8 12l4 4L22 5",
+                "CircleCheck",
             ),
-            Failure => (
-                self.t("执行失败", "Failed"),
-                "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M9 9l6 6 M9 15l6-6",
-            ),
+            Failure => (self.t("执行失败", "Failed"), "CircleAlert"),
             Subagent => (self.t("子 Agent", "Subagent"), LAYERS),
-            Feature => (
-                self.t("Hooks 功能", "Hooks Feature"),
-                "M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6 M18 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0",
-            ),
+            Feature => (self.t("Hooks 功能", "Hooks Feature"), "Settings2"),
         }
     }
     pub(crate) fn hook_grid(
@@ -348,14 +341,13 @@ impl Workspace {
             .child(badge)
             .when_some(bell, |r, on| {
                 let bell_color = if on { p.blue } else { p.muted };
-                let muted = "M3 3l18 18 M5 7v7l-2 3h12 M9 4a7 7 0 0 1 10 6v5 M9 20a4 4 0 0 0 6 0";
                 let button = row()
                     .id(("event-bell", id))
                     .size(px(26.))
                     .justify_center()
                     .rounded_md()
                     .when(on, |b| b.bg(rgba(p.blue << 8 | 0x30)))
-                    .child(icon(if on { BELL } else { muted }, 14., bell_color))
+                    .child(icon(if on { "BellRing" } else { BELL }, 14., bell_color))
                     .tooltip(p.tip(bell_tip))
                     .when(live, |b| {
                         b.cursor_pointer()

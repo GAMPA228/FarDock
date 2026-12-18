@@ -2,7 +2,7 @@ use super::{Connections, HOST_LIMIT, Host, Language};
 use crate::{
     find::Line,
     settings::Section,
-    style::{ADD, FOLDER, PEN, TERMINAL, TRASH, Theme, col, icon, row, text},
+    style::{ADD, FOLDER, PEN, TRASH, Theme, col, icon, row, symbols, text},
     workspace::{Page, Workspace},
 };
 use gpui::{ClipboardItem, Div, FontWeight, Keystroke, prelude::*, px, rgb};
@@ -115,7 +115,8 @@ impl Workspace {
 
     pub(crate) fn connection_insert(&mut self, input: &str) -> bool {
         if self.page == Page::Settings && self.section == Section::Proxy {
-            return self.proxy_insert(input);
+            self.proxy_panel.insert(input);
+            return true;
         }
         if !self.on_connections_page() {
             return false;
@@ -226,7 +227,7 @@ impl Workspace {
                 let Some(index) = editor.focus else {
                     return true;
                 };
-                let count = 5;
+                let count = editor.fields.len();
                 editor.focus((index + if key.modifiers.shift { count - 1 } else { 1 }) % count);
             }
             _ => {
@@ -470,7 +471,7 @@ impl Workspace {
                     .bg(rgb(p.panel))
                     .border_1()
                     .border_color(rgb(p.line))
-                    .child(icon(TERMINAL, 16., p.sub))
+                    .child(p.symbol(symbols::SERVER, 16.))
                     .child(
                         col()
                             .flex_1()
@@ -507,14 +508,14 @@ impl Workspace {
     }
 
     pub(crate) fn connection_page(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let title = self.t("SSH 主机", "SSH hosts");
-        let note = self.t("使用系统 OpenSSH 在当前项目打开终端。认证在终端中完成，不保存密码。",
-                "Connect in the current project using system OpenSSH. Authenticate in the terminal; passwords are not stored.");
+        let (title, note) = (self.t("SSH 主机","SSH hosts"),self.t(
+                "使用系统 OpenSSH 在当前项目打开终端。认证在终端中完成，不保存密码。",
+                "Connect in the current project using system OpenSSH. Authenticate in the terminal; passwords are not stored."));
         let listing = matches!(self.connection_editor.screen, Screen::List);
-        let content = if listing {
-            self.host_list(p, cx)
-        } else {
+        let content = if !listing {
             self.connection_form(p, cx)
+        } else {
+            self.host_list(p, cx)
         };
         col()
             .flex_1()
@@ -529,7 +530,7 @@ impl Workspace {
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()
-                    .px(px(36.))
+                    .px(self.settings_gutter())
                     .py(px(20.))
                     .child(content.flex_none()),
             )

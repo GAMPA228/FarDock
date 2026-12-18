@@ -7,9 +7,8 @@ pub(crate) use targets::{HookEditor, Targets};
 use gpui::{FontWeight, Task};
 use serde::{Deserialize, Serialize};
 
-const BELL: &str = "M5 10a7 7 0 1 1 14 0v4l2 3H3l2-3z M9 20a4 4 0 0 0 6 0";
-const UP: &str = "M6 15l6-6 6 6";
-const VOLUME: &str = "M3 9h4l5-4v14l-5-4H3z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14";
+const BELL: &str = "Bell";
+const UP: &str = "ChevronUp";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -190,7 +189,11 @@ fn system_notification(window: &gpui::Window, message: &str, silent: bool, cx: &
         dwInfoFlags: NIIF_INFO | if silent { NIIF_NOSOUND } else { 0 },
         ..Default::default()
     };
-    for (to, from) in data.szInfoTitle.iter_mut().zip("FarDock".encode_utf16()) {
+    for (to, from) in data
+        .szInfoTitle
+        .iter_mut()
+        .zip("CLI-Manager".encode_utf16())
+    {
         *to = from;
     }
     for (to, from) in data.szInfo.iter_mut().take(255).zip(message.encode_utf16()) {
@@ -403,7 +406,7 @@ impl Workspace {
                 .pr(px(8.))
                 .py(px(9.))
                 .gap(px(10.))
-                .child(icon(BELL, 16., p.accent))
+                .child(p.symbol(symbols::BELL, 16.))
                 .child(text(&toast.message, 13., p.text).max_w(px(360.)).truncate())
                 .child(
                     p.icon_button("close-hook-toast", CROSS)
@@ -696,7 +699,7 @@ impl Workspace {
                     setting(
                         self.t("窗口聚焦时不发送系统通知", "Suppress system notifications while focused"),
                         self.t(
-                            "开启后，FarDock 在前台时仅显示应用内通知，不发送系统通知或播放提示音。",
+                            "开启后，CLI-Manager 在前台时仅显示应用内通知，不发送系统通知或播放提示音。",
                             "Toasts and event history are unaffected.",
                         ),
                         p,
@@ -730,7 +733,7 @@ impl Workspace {
             .child(
                 row()
                     .gap(px(10.))
-                    .child(icon(VOLUME, 15., p.accent))
+                    .child(p.symbol(symbols::VOLUME, 15.))
                     .child(description(
                         self.t("自定义通知声音", "Custom notification sound"),
                         self.t(

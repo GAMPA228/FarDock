@@ -8,6 +8,7 @@ LangString IntegrationError ${LANG_SIMPCHINESE} "部分快捷方式或资源管�
 ; Check the stored target without resolving or following a moved shortcut.
 Var LinkPath
 Var LinkTarget
+Var BusyExe
 !macro IntegrationHelpers PREFIX
 Function ${PREFIX}ReadTarget
   StrCpy $LinkTarget ""
@@ -48,7 +49,7 @@ Function ${PREFIX}RequestClose
   System::Call 'kernel32::QueryFullProcessImageNameW(p r2,i 0,w .r3,*i ${NSIS_MAX_STRLEN})i.r4'
   System::Call 'kernel32::CloseHandle(p r2)'
   StrCmp $4 0 loop
-  StrCmp $3 "$INSTDIR\fardock.exe" 0 loop
+  StrCmp $3 "$BusyExe" 0 loop
   System::Call 'user32::GetWindowThreadProcessId(p r0,*i .r2)i.r3'
   StrCmp $1 $2 0 loop
   System::Call 'user32::PostMessageW(p r0,i ${WM_CLOSE},p 0,p 0)'
@@ -56,10 +57,17 @@ Function ${PREFIX}RequestClose
 FunctionEnd
 
 Function ${PREFIX}EnsureClosed
-  IfFileExists "$INSTDIR\fardock.exe" 0 ready
+  StrCpy $BusyExe "$INSTDIR\fardock.exe"
+  Call ${PREFIX}CheckBusy
+  StrCpy $BusyExe "$INSTDIR\${EXE_NAME}"
+  Call ${PREFIX}CheckBusy
+FunctionEnd
+
+Function ${PREFIX}CheckBusy
+  IfFileExists "$BusyExe" 0 ready
   StrCpy $5 -1
   retry:
-  System::Call 'kernel32::CreateFileW(w "$INSTDIR\fardock.exe",i 0x40000000,i 7,p 0,i 3,i 0x200000,p 0)p.r0'
+  System::Call 'kernel32::CreateFileW(w "$BusyExe",i 0x40000000,i 7,p 0,i 3,i 0x200000,p 0)p.r0'
   StrCmp $0 -1 busy
   System::Call 'kernel32::CloseHandle(p r0)'
   ready:
@@ -98,10 +106,10 @@ Function CreateLink
     StrCmp $1 2 create failed
   ${EndIf}
   Call ReadTarget
-  StrCmp $LinkTarget "$INSTDIR\fardock.exe" done failed
+  StrCmp $LinkTarget "$INSTDIR\${EXE_NAME}" done failed
   create:
   ClearErrors
-  CreateShortcut "$LinkPath" "$INSTDIR\fardock.exe"
+  CreateShortcut "$LinkPath" "$INSTDIR\${EXE_NAME}"
   IfErrors failed done
   failed:
   MessageBox MB_ICONEXCLAMATION|MB_OK "$(IntegrationError)" /SD IDOK
@@ -114,9 +122,10 @@ Function DesktopLink
 FunctionEnd
 
 !macro ExplorerEntry KEY ARG
-  StrCpy $1 '"$INSTDIR\fardock.exe" --open-terminal "${ARG}\."'
+  StrCpy $1 '"$INSTDIR\${EXE_NAME}" --open-terminal "${ARG}\."'
   ReadRegStr $0 HKCU "${KEY}\command" ""
   ${If} $0 != $1
+  ${AndIf} $0 != '"$INSTDIR\fardock.exe" --open-terminal "${ARG}\."'
     StrCmp $0 "" 0 failed
     ; Do not repurpose an existing verb owned by another program.
     EnumRegKey $2 HKCU "${KEY}" 0
@@ -128,16 +137,25 @@ FunctionEnd
   ${EndIf}
   ClearErrors
   WriteRegStr HKCU "${KEY}" "" "$(VerbLabel)"
-  WriteRegStr HKCU "${KEY}" "Icon" '"$INSTDIR\fardock.exe"'
+  WriteRegStr HKCU "${KEY}" "Icon" '"$INSTDIR\${EXE_NAME}"'
   WriteRegStr HKCU "${KEY}\command" "" "$1"
   IfErrors failed
 !macroend
 
 Function RegisterIntegration
-  StrCpy $LinkPath "${LINK}"
-  Call CreateLink
-  !insertmacro ExplorerEntry "${VERB}\shell\${APP}" "%1"
-  !insertmacro ExplorerEntry "${VERB}\Background\shell\${APP}" "%V"
+  ${If} $NoLinks != 1
+  ${AndIf} $Update != 1
+    ClearErrors
+    CreateDirectory "${LINK_DIR}"
+    IfErrors failed
+    System::Call 'kernel32::GetFileAttributesW(w "${LINK_DIR}") i.r0'
+    IntOp $0 $0 & 0x410
+    IntCmp $0 16 +1 failed failed
+    StrCpy $LinkPath "${LINK}"
+    Call CreateLink
+  ${EndIf}
+  !insertmacro ExplorerEntry "${VERB}\shell\${INSTALL_ID}" "%1"
+  !insertmacro ExplorerEntry "${VERB}\Background\shell\${INSTALL_ID}" "%V"
   System::Call 'shell32::SHChangeNotify(i 0x08000000,i 0,p 0,p 0)'
   Return
   failed:
@@ -146,7 +164,7 @@ FunctionEnd
 
 !macro RemoveEntry KEY ARG
   ReadRegStr $0 HKCU "${KEY}\command" ""
-  ${If} $0 == '"$INSTDIR\fardock.exe" --open-terminal "${ARG}\."'
+  ${If} $0 == '"$INSTDIR\${EXE_NAME}" --open-terminal "${ARG}\."'
     DeleteRegValue HKCU "${KEY}\command" ""
     DeleteRegKey /ifempty HKCU "${KEY}\command"
     DeleteRegValue HKCU "${KEY}" ""
@@ -157,16 +175,22 @@ FunctionEnd
 
 Function un.RemoveIntegration
   StrCmp $Update 1 done
-  StrCpy $LinkPath "${LINK}"
-  Call un.ReadTarget
-  StrCmp $LinkTarget "$INSTDIR\fardock.exe" 0 +2
-  Delete "$LinkPath"
+  System::Call 'kernel32::GetFileAttributesW(w "${LINK_DIR}") i.r0'
+  IntOp $0 $0 & 0x410
+  ${If} $0 == 16
+    StrCpy $LinkPath "${LINK}"
+    Call un.ReadTarget
+    ${If} $LinkTarget == "$INSTDIR\${EXE_NAME}"
+      Delete "$LinkPath"
+      RMDir "${LINK_DIR}"
+    ${EndIf}
+  ${EndIf}
   StrCpy $LinkPath "${DESK}"
   Call un.ReadTarget
-  StrCmp $LinkTarget "$INSTDIR\fardock.exe" 0 +2
+  StrCmp $LinkTarget "$INSTDIR\${EXE_NAME}" 0 +2
   Delete "$LinkPath"
-  !insertmacro RemoveEntry "${VERB}\shell\${APP}" "%1"
-  !insertmacro RemoveEntry "${VERB}\Background\shell\${APP}" "%V"
+  !insertmacro RemoveEntry "${VERB}\shell\${INSTALL_ID}" "%1"
+  !insertmacro RemoveEntry "${VERB}\Background\shell\${INSTALL_ID}" "%V"
   System::Call 'shell32::SHChangeNotify(i 0x08000000,i 0,p 0,p 0)'
   done:
 FunctionEnd

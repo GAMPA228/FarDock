@@ -1,10 +1,12 @@
-# FarDock
+# CLI-Manager · GPUI
 
-`clim-gpui` 是 [CLI-Manager](https://github.com/dark-hxx/CLI-Manager) 的 Rust + GPUI 桌面分支，面向 Windows x64。主干说明见原仓库，分支功能见[功能清单](docs/功能清单.md)。
+`clim-gpui` 是 [CLI-Manager](https://github.com/dark-hxx/CLI-Manager) 的 Rust + GPUI 桌面分支，面向 Windows x64。不依赖 Tauri，也不自动导入正式版数据。[功能清单](docs/功能清单.md) · [界面迁移计划](docs/GPUI界面迁移与验收.md) · [更新记录](CHANGELOG.md) · [验证与限制](verification.md) · [资源来源](assets/README.md)
 
 ## 项目、供应商与侧栏
 
-左上角「新建」创建分组目录，右击目录添加终端。按 `Ctrl+O` 可直接打开本地文件夹。右击项目选择「切换供应商」，更改对新会话生效。非回环 HTTP 会明文传输密钥和会话内容，建议优先使用 HTTPS。
+左上角「＋新建」创建项目，旁边的文件夹加号创建分组目录。按 `Ctrl+O` 打开本地文件夹，`Ctrl+P` 打开命令面板，`Ctrl+K` 搜索历史会话。右上角命令模板提供快速执行，命令面板和设置页的模板只填入，不发送回车。
+
+右击项目选择「切换供应商」，更改对新会话生效。非回环 HTTP 会明文传输密钥和会话内容，建议优先使用 HTTPS。新建内置终端按项目环境、项目代理、Agent、全局的顺序应用代理；连接测试仅检查 TCP 可达性。
 
 ## AI 与扩展
 
@@ -14,12 +16,14 @@
 
 在「设置 → Hook」检查或管理本机配置。移动或卸载程序前，先移除指向旧程序的 Hook。子代理由 CLI 自行派发。
 
-托管 Codex 会在所选 Codex 配置目录保留 `fardock-p-*.config.toml`，用于记住该供应商的 Hook 审核和项目目录信任。首次使用或命令变更时，请在 Codex 中核对后再决定是否信任。卸载 FarDock 不删除这些文件。
+托管 Codex 会在所选 Codex 配置目录保留 `fardock-p-*.config.toml`，用于记住该供应商的 Hook 审核和项目目录信任。首次使用或命令变更时，请在 Codex 中核对后再决定是否信任。卸载不删除这些文件。旧版指向 `fardock.exe` 的 Hook 和状态栏命令不会自动改写，切换前请用旧版移除，再用新版重新配置。
 
 ## 本地数据与卸载
 
-工作区默认保存在程序旁的 `data/workspace.json`，可用 `FARDOCK_HOME` 指定独立数据目录。升级或回退前请把加密备份保存到安装目录之外。卸载默认保留数据，勾选删除会同时清除目录内的备份。回退时先退出应用并另存当前配置，再恢复与旧版匹配的工作区。
+工作区默认保存在程序旁的 `data/workspace.json`，可用 `FARDOCK_HOME` 指定独立数据目录。工作区 v11 兼容读取 v1–v10。首次写回旧版本前会保存原文件（如 `workspace.v10.json`），同名不同内容时拒绝覆盖。回退时先退出应用并另存当前配置，再把旧版原文件复制为 `workspace.json`。导出备份不含代理认证。
+
+安装目录与快捷方式使用独立的 GPUI 路径；已注册的旧安装沿用原目录。卸载默认保留数据，勾选删除会同时清除目录内的备份。升级或卸载前请把备份保存到安装目录之外。
 
 ## 本地运行
 
-安装 Rust、MSVC 和 Windows SDK 后，在仓库根目录执行 `cargo run --locked`。开发约定见 [AGENTS.md](AGENTS.md)；项目记忆工具可用 `.\scripts\trellis.ps1 doctor` 检查。
+安装 Rust、MSVC 和 Windows SDK 后，在仓库根目录执行 `cargo run --locked`。调试程序为 `target\debug\cli-manager.exe`。安装 Python 3 和 NSIS 3 后，可用 `.\scripts\package.ps1 -Profile dev` 构建带版本号的测试包。开发约定见 [AGENTS.md](AGENTS.md)；项目记忆工具可用 `.\scripts\trellis.ps1 doctor` 检查。

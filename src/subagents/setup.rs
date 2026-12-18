@@ -401,8 +401,8 @@ impl Plan {
             )
         } else {
             ui.t(
-                "CLI 将调用当前 FarDock。不自动授信。",
-                "Your CLI will invoke this FarDock executable. Trust is not granted.",
+                "CLI 将调用当前 CLI-Manager。不自动授信。",
+                "Your CLI will invoke this CLI-Manager executable. Trust is not granted.",
             )
         };
         let backup = ui.t(
@@ -570,8 +570,8 @@ impl Workspace {
                 "Select a local CLI folder; links are unsupported.",
             ),
             Issue::Changed => self.t(
-                "发现不同的 FarDock 配置或文件已变化，请复核",
-                "Different FarDock hooks or the file changed. Review manually.",
+                "发现不同的 CLI-Manager 配置或文件已变化，请复核",
+                "Different CLI-Manager hooks or the file changed. Review manually.",
             ),
             Issue::Incomplete => self.t(
                 "写回校验失败，请检查配置文件与同目录备份",
@@ -625,7 +625,7 @@ impl Workspace {
                     Ok(true) => ui.show(
                         ui.t(
                             "已移除所选 Hook，请重开 CLI",
-                            "FarDock hooks removed. Restart the CLI.",
+                            "CLI-Manager hooks removed. Restart the CLI.",
                         ),
                         cx,
                     ),
