@@ -1,6 +1,9 @@
 {
+  "fardock.focus": {},
   "fardock.tap-code": {
     "example": "tap-code",
-    "targets": ["windows-x64"]
+    "targets": [
+      "windows-x64"
+    ]
   }
 }
