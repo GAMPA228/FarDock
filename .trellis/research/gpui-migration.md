@@ -6,6 +6,8 @@
 
 **2026-12-21 · 产品命名（用户纠正）**：GPUI 版本仍是 **CLI-Manager**，不是 FarDock。旧版与 GPUI 版应分别称为“旧版 CLI-Manager”和“GPUI 版 CLI-Manager”；导入、升级和界面提示不得使用 FarDock 作为产品名。
 
+**2026-12-26 · 上游合并范围（用户确认）**：上游分支移除设置中的 MCP 与 Skills 管理、项目扩展入口及相关统计属于允许范围；合并时保留旧工作区 `extensions` 字段的兼容解析，但不保留这两块当前管理界面。供应商、代理和插件系统不因该删除而移除。已按上游 `8c05431` 合入；旧字段只读兼容，不恢复管理入口，不操作用户已投放的文件。主程序仅检查 `GAMPA228/FarDock` 正式版，插件使用独立签名目录，内核由插件管理。
+
 **2026-12-17 · TEMP / 应用标识（用户纠正）**：GPUI 分支的名称、Logo、内置图标和可执行文件名均要对齐 `master`，不能只改窗口文案。`ef10c4a7` 的 `src-tauri/tauri.conf.json` 产品名为 `CLI-Manager`，`src-tauri/Cargo.toml` 和 `scripts/package-portable.ps1` 对应 `cli-manager.exe`。默认图标是 `f845583b` 引入的 V7 纯符号；标题栏 PNG 和 EXE 图标分别取自 `WindowTitleBar.tsx` 与 Tauri 打包配置。GPUI 的[内嵌资源](../../assets/README.md)不依赖 Tauri。保留工作区、安装身份和原生 Hook 配置文件名；已写入的旧程序绝对路径不自动改写，见[切换版本](../../README.md)。
 
 **2026-12-16 · TEMP / 历史会话（HistoryWorkspace）**：用户补图确认，项目右键「会话历史」进入工作台，不是设置页或启动记录。对照 CLI-Manager 的 `useSidebarController`、`TerminalTabsView`、`HistoryWorkspace`、`HistoryListPane`、`SessionDetailPane`、`HistorySourceSettingsPage`，以及 7171b51c、844dd83e、8898d6e0、169190a6、3a32e9fb。项目 ID 负责定位目标及续聊绑定；读取按工作目录与 CLI 过滤，同目录不同配置可以看到同一份记录。原版「打开文件」未传 `open_file`，Windows 实际在资源管理器中选中文件。
@@ -28,7 +30,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 
 - [任务事件和子代理](../../src/subagents/bridge.rs)按工具和新标签隔离。开关、文件检查、CLI 实际执行、提醒偏好是四个独立状态。安装/移除不由开关隐式触发。事件记录与会话正文分离。
 - [原生状态栏](../../src/settings/statusline.rs)保留临时主题预览，不永久写入 CLI；[终端信息栏](../../src/settings/info_settings.rs)按字段 ID 保留偏好，AI 左对齐、系统右对齐，排序重置不改变可见性。今日费用来自所选本机历史，不是标签累计或实收。
-- [侧栏](../../src/settings/sidebar.rs)分组记忆折叠与排序。双开时皮肤明暗独立于应用主题，Git 变更与图标按所在面板背景取色。仅支持统计与 Git 同时显示，统计和资源共用面板位置但由独立入口切换。原版 SidebarSettingsPage 的工具栏是开关网格，不是卡片排序列表；settingsStore 默认关闭时间轴、系统资源入口和 CPU 猫。app_memory.rs 的 WebView2 处理不适用于原生 GPUI；Windows 仅修剪当前进程。
+- [侧栏](../../src/settings/sidebar.rs)分组记忆折叠与排序。双开时皮肤明暗独立于应用主题，Git 变更与图标按所在面板背景取色。仅支持统计与 Git 同时显示，统计和资源共用面板位置但由独立入口切换。原版 SidebarSettingsPage 的工具栏是开关网格，不是卡片排序列表；settingsStore 默认关闭时间轴、系统资源入口和 CPU 猫；GPUI 版已按用户要求于 2026-12-25 取消时间轴。app_memory.rs 的 WebView2 处理不适用于原生 GPUI；Windows 修剪当前进程，并清理失去父进程的本应用辅助进程（见 [app_memory.rs](../../src/platform/app_memory.rs)）。
 
 
 **2026-12-15 · TEMP / 界面区域职责**：对照原版 NativeProviderSettingsPage、SettingsModal、SidebarFooter、TerminalStatusBar、useTerminalStatusBarData 和提交 91012b69、6106b0cb。全局目录管理供应商，不显示项目目标；设置关闭走统一的离开检查。工作台将[侧栏工具](../../src/tree.rs)与[终端信息](../../src/settings/status_bar.rs)分开。应用内存取物理工作集，网络和磁盘速率在 Windows 计数器采集到两个样本后展示；今日 Token 仅取手选本机历史。备份只表示已选本地目录。2026-12-16 复核 SidebarFooter、focus-controls.css、animations.css 和提交 4499bae9 后，[Hook 灯](../../src/tree/hook_light.rs)改按已启用桥接的本机配置显示灰、黄、绿，三色都使用 1.8 秒呼吸周期。灯不是通知开关，不推断 CLI 信任状态；点击进入设置，不直接重装。[实测与兼容](../../verification.md)
@@ -42,7 +44,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 **2026-12-15 · TEMP / AI 与扩展**：本轮只对照原版 CLI-Manager 源码及提交，未操作原版实窗。开发版见[隔离验收](../../verification.md)。以下为当前增量，表中旧版本缺口保留作历史参照。
 
 - **供应商**：对照 NativeProviderSettingsPage、NativeProviderCard、NativeProviderFormModal、NativeClaudeConfigSection、providerModelCandidates.ts 和 15cdd4dc、d9abb028、040c2c14、b63acd59。复制按原版 repository/catalog.rs、support.rs 另分 ID，不复制密钥和绑定；已获取的模型候选不与本地推断混排。Claude 角色进入有效配置，Codex 不将公共模型固化到每个表单。见[目录](../../src/providers.rs)、[模型配置](../../src/provider/config.rs)和[启动约定](../spec/backend/terminal-contracts.md)。
-- **CLI Home 与路由**：NativeProviderHomeSection 使用父目录解析，NativeProviderRoutingSection 依赖守护进程。FarDock [Home](../../src/providers/home.rs)限本机，按工具检查元数据，选择历史来源是独立动作；[路由](../../src/providers/routes.rs)只决定 FarDock 新会话。没有全局应用和恢复、cc-switch.db 导入、Grok 供应商、WSL、HTTP 接管、故障转移或请求整流。不能用切换启动参数的验证代替下文[原版路由验证](#供应商业务复核)。
+- **CLI Home 与路由**：NativeProviderHomeSection 使用父目录解析，NativeProviderRoutingSection 依赖守护进程。FarDock [Home](../../src/providers/home.rs)支持本机和 WSL 发行版内目录，按工具检查元数据，选择历史来源是独立动作；[路由](../../src/providers/routes.rs)只决定 FarDock 新会话。没有全局应用和恢复、cc-switch.db 导入、Grok 供应商、WSL 全局写入、HTTP 接管、故障转移或请求整流。不能用切换启动参数的验证代替下文[原版路由验证](#供应商业务复核)。
 - **扩展**：对照原版 features/extensions、SettingsModal 与 9b933639、b1616c2c，[清单](../../src/extensions/catalog.rs)与[项目投放](../../src/extensions/project.rs)按项目、定义和路径复核。对照 GithubSkillDialog、github.rs、d9e04ace，[GitHub 安装](../../src/extensions/github.rs)将入库和 CLI 复制分开报告；按固定提交拉取并校验所选 Git blob，不解压整仓。状态只代表最后一次磁盘检查，不判断 CLI 加载情况；不做链接同步、HTTP/密钥型 MCP 或卸载。
 - **模型价格**：对照 ModelPricingSettingsPage、modelPricingStore.ts、model_pricing.rs 与 af5a5643、6d62a024、b285b4e0、15cdd4dc。见[开发版验收](../../verification.md)。[列表](../../src/pricing/list.rs)将已存价、缺价和候选分开；[工具栏](../../src/pricing/toolbar.rs)区分不受搜索影响的全部缺价、当前筛选和行内目标。首次初始化空表使用 [36 条参考价](../../src/pricing/reference.rs)，之后尊重清空结果。
 - **报价合并**：[联网同步](../../src/pricing/sync.rs)并行读取 LiteLLM/OpenRouter，独立缓存两分钟，不持久化远程快照。未提供的分项不能当作明确报价 0；按目标模型补旧价、无旧价才补 0，不能修改共享快照。单条与批量共用预览值，精确命中也需确认。确认后保存报价平台、源 ID、获取时间和缺项标识，不反推旧记录。手动改价标记为手动。
@@ -52,7 +54,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 
 - **不是启动事件即分屏**：原版 `terminalRuntime.ts`、`subagentTranscriptModel.ts`、`terminalStatus.ts` 和 2017a365 用待定窗格避免空白分屏。FarDock [事件接收](../../src/subagents/bridge.rs) → [按主标签串行发现和复核](../../src/subagents.rs) → [独立只读视图](../../src/subagents/view.rs)。只收到启动事件或未写完一行都不挪走终端空间。待定窗口 60 秒；真实消息出现才自动展开，全部结束后按 Hook 弹框设置收起（本轮改为默认 60 秒，可关闭），点击阅读不自动收。多任务合用一个可切换的子窗，而非每个任务单独挤占一个 PTY 分屏。
 - **归属与可读性**：参考原版 `src-tauri/src/features/terminal/subagent_transcript.rs`、`shared/lib/subagentTranscriptMessages.ts`、`SubagentConversation.tsx`、`historySubagents.ts` 与 65691452、deb00765、169190a6。按首行身份、父链、cwd、Codex 的轮次和通信双方识别归属；Claude 依赖父记录和专属子目录。继承的元数据不能覆盖子会话身份，加密块不解密；[转录](../../src/subagents/parse.rs)和[对话](../../src/subagents/conversation.rs)将执行项分组，保留上滚位置，底部才跟随输出。明确父链的 Codex 历史归组但仍参与原用量统计。
-- **接入边界**：原版 `HookSettingsPage.tsx`、`settingsStore.ts` 默认开启子代理分屏，原生 hooks/settings 另有安装、特性与信任管理。FarDock [显式配置](../../src/subagents/setup.rs)子代理组只处理选定原生目录内、当前 EXE 的 SessionStart / SubagentStart / SubagentStop，读状态不自动修复。不代替用户授信，不迁移 CLI-Manager 注册项。无 Hook 可以手动关联。未覆盖仅父转录回退、Agent 工具事件、额外 CLI、WSL/SSH、独立多子窗、完整 Markdown、子任务控制或删除。
+- **接入边界**：原版 `HookSettingsPage.tsx`、`settingsStore.ts` 默认开启子代理分屏，原生 hooks/settings 另有安装、特性与信任管理。FarDock [显式配置](../../src/subagents/setup.rs)子代理组只处理选定原生目录内、当前 EXE 的 SessionStart / SubagentStart / SubagentStop，读状态不自动修复。不代替用户授信，不迁移 CLI-Manager 注册项。无 Hook 可以手动关联。未覆盖仅父转录回退、Agent 工具事件、额外 CLI、SSH、独立多子窗、完整 Markdown、子任务控制或删除。
 
 
 **2026-12-15 · TEMP / 基础偏好**：原版只读，按调用和提交核对；见[验证范围](../../verification.md)。未打包，工作区 v8 与正式版 v7 分开。以下增量优先于历史表格。
@@ -84,9 +86,17 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 
 **工具链条件**：本机 Rust 1.97 编译 GPUI 依赖时报 `trim_prefix` 不稳定；仓库固定 1.100.1 后构建通过。此结果并非最低支持版本判定，不要求更改全局默认工具链。
 
-**当前范围（2026-12-14 用户确认）**：FarDock 本阶段专注原生桌面端，暂不做内置浏览器、桌面宠物和 Web 端（Web/Tap）。不为这些功能引入 WebView2 等依赖或预留空模块，桌面构建和打包不包含 Web/Tap 资源或 Web 端专用服务。后续有明确需求时再评估。
+**当前范围（2026-12-14 用户确认，2026-12-24 调整）**：本阶段专注原生桌面端，不内置浏览器、桌宠或 Web 端（Web/Tap）。不为这些功能引入 WebView2 等依赖或预留空模块。用户要求用桌宠试用插件流程：[桌面宠物 · Mikan](../../examples/plugins/desktop-pet/README.md) 是独立 Windows x64 原生插件，普通版可以通过开发者模式本地试装未签名包，未上架，不随主程序构建或安装。
 
-**本地插件边界（2026-12-23 用户确认）**：已批准先做插件计划第一、二轮，即本地插件协议与管理、原生进程及 IPC。安装、启用、运行是三个独立状态。不为插件引入 WebView，不自动启动原生程序。随后用户同意第三、四轮：宿主菜单、命令、设置与状态栏，独立市场前端的探索、详情、已安装及更新管理。第五至七轮用户确认：在个人仓库 `GAMPA228/FarDock` 内使用独立插件目录和插件专用 Releases，开发 GitHub 在线目录、审核签名发布流程及独立 SDK；市场访问 GitHub 要支持代理。Actions 只在个人仓库运行。本次只做本地实现与验证，不代表已部署、配置正式密钥或授权推送发布。桌宠继续暂缓。协议和验收边界见[本地插件](../../docs/本地插件.md)。
+**本地插件边界（2026-12-23 用户确认）**：已批准先做插件计划第一、二轮，即本地插件协议与管理、原生进程及 IPC。安装、启用、运行是三个独立状态。不为插件引入 WebView，不自动启动原生程序。随后用户同意第三、四轮：宿主菜单、命令、设置与状态栏，独立市场前端的探索、详情、已安装及更新管理。第五至七轮用户确认：在个人仓库 `GAMPA228/FarDock` 内使用独立插件目录和插件专用 Releases，开发 GitHub 在线目录、审核签名发布流程及独立 SDK；市场访问 GitHub 要支持代理。Actions 只在个人仓库运行。本次只做本地实现与验证，不代表已部署、配置正式密钥或授权推送发布。协议和验收边界见[本地插件](../../docs/本地插件.md)。
+
+**桌宠资源（2026-12-24 用户确认，已实现于插件 0.2.0）**：默认小橘，适配 Codex 网站 ZIP、pet.json 与 WebP 图集 V1/V2，外部 Codex 和原版已导入的 Codex 宠物目录只读。用户明确不适配原版 .clipet。插件包与宠物资源分开，切换宠物不换宿主。可选状态联动走通用 `agentActivity` 请求，默认关闭。见[插件说明](../../examples/plugins/desktop-pet/README.md)、[验证记录](../../verification.md)。
+
+**插件交互验收（2026-12-24 用户反馈，待改进）**：后续插件注意弹层与宿主主题、语言和焦点行为的一致性，实测点外部空白关闭、切换窗口及返回终端。涉及 Hook 跟随时，要在实际发行宿主上验证真实事件到插件表现，不能只验收模拟状态或开发构建。桌宠 0.2.0 的系统菜单和旧安装版缺少 `agentActivity` 是反例；具体改造方案未定。
+
+**插件平台分轮范围（2026-12-24 用户确认）**：首两轮协议、能力协商、版本兼容与授权、主题、语言、设计变量与宿主图标后，用户确认继续第三至六轮：通用菜单浮层、声明式设置布局、Hook 事件中心及通用扩展服务和开发规范。保留已有 v1 插件，用独立示例验证；不继续开发桌宠。此处仅记录范围，进度见[验证记录](../../verification.md)。见[本地插件](../../docs/本地插件.md)和[SDK](../../plugin-sdk/README.md)。
+
+**插件信任（2026-12-24 用户确认，已在本地实现）**：参照 DBX 区分官方市场与本地安装。市场目录和包只认构建时官方公钥，本地文件与目录可手动管理受信作者公钥。开发者模式默认关闭，仅允许额外安装未签名原生包；坏签名或未信任签名不降级。撤销后停止并禁用相关插件。普通版联调插件不应再要求重编宿主。见[本地插件](../../docs/本地插件.md#开发者与信任)、`src/plugins/trust.rs` 与 `src/plugins/store/tests.rs`。
 
 **插件入口（2026-12-24 用户确认，已在本地实现）**：设置中的「本地插件」改为「插件」，默认展示「已安装」，通过同页「插件市场」标签切换，不再跳转到独立市场页面。移除右栏拼图入口与市场独立侧栏，分类和本地安装使用下拉菜单，可更新作为筛选。此布局取代上一轮独立市场页设计。见[使用说明](../../docs/本地插件.md)。
 
@@ -188,7 +198,7 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 | 工作区与集成 | 终端信息栏 TerminalStatusBar | 缺失 | 原版 16 个字段可显隐和排序，包含消耗、费用、AI 状态和系统资源。不是上一项 CLI 状态行。 |
 | 工作区与集成 | 桌面宠物 DesktopPet | 已暂缓 | 用户明确暂不做。 |
 | 系统 | 开发者 Developer | 缺失 | 没有诊断、调试、兼容性和会话恢复设置。原版 WebView 选项不应机械移植。 |
-| 系统 | 关于 About | 部分 | 只展示版本和说明，未接更新检查、下载、安装与失败反馈。 |
+| 系统 | 关于 About | 部分 | 已接入应用概览、在线更新检查（个人仓库 GitHub 正式版、失败重试、Markdown 更新说明）、项目资源与作者信息；保持手动前往 Release 下载，未接内置下载与安装重启。 |
 
 ### 23 张图及补图
 

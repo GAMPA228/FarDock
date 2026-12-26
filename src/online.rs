@@ -45,17 +45,126 @@ pub(crate) fn private(
 }
 
 const RELEASES: &str = "https://github.com/GAMPA228/FarDock/releases/download/";
+const MARKET_INDEX: &str = "plugin-store-v2/index.json";
+
 pub(crate) const MAX_LOCATION: usize = 16 * 1024;
+pub(crate) const GITHUB_LATEST_RELEASE_URL: &str =
+    "https://api.github.com/repos/GAMPA228/FarDock/releases/latest";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReleaseFetchError {
+    Cancelled,
+    InvalidEndpoint,
+    ProxyInvalid,
+    HttpStatus(u16),
+    Network,
+}
+
+fn release_accept(raw: &str) -> Option<&'static str> {
+    match raw {
+        GITHUB_LATEST_RELEASE_URL => Some("application/vnd.github+json"),
+        _ => None,
+    }
+}
+
+fn classify_release_error(error: &anyhow::Error, current: &dyn Fn() -> bool) -> ReleaseFetchError {
+    let text = error.to_string();
+    if !current() || text == "Cancelled" {
+        return ReleaseFetchError::Cancelled;
+    }
+    if let Some(code) = text
+        .strip_prefix("Request failed (HTTP ")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .and_then(|digits| digits.parse::<u16>().ok())
+    {
+        return ReleaseFetchError::HttpStatus(code);
+    }
+    ReleaseFetchError::Network
+}
+
+pub(crate) fn release_get(
+    proxy: &crate::connections::MarketProxy,
+    raw: &str,
+    limit: usize,
+    current: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, ReleaseFetchError> {
+    if release_accept(raw).is_none() || !(1..=512 * 1024).contains(&limit) {
+        return Err(ReleaseFetchError::InvalidEndpoint);
+    }
+    if !current() {
+        return Err(ReleaseFetchError::Cancelled);
+    }
+    let route = proxy
+        .resolve()
+        .map_err(|_| ReleaseFetchError::ProxyInvalid)?;
+    release_transfer(raw, limit, current, |url, accept, limit, active| {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            if let Some((address, bypass)) = &route {
+                return crate::platform::curl::json_request(
+                    url,
+                    accept,
+                    limit,
+                    active,
+                    (address, bypass),
+                );
+            }
+            let headers = Zeroizing::new(format!("Accept: {accept}\r\n"));
+            crate::platform::online::request(url, headers, limit, true, None, active, None)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = (url, accept, limit, active);
+            anyhow::bail!("Unsupported platform")
+        }
+    })
+}
+
+fn release_transfer(
+    raw: &str,
+    limit: usize,
+    current: &dyn Fn() -> bool,
+    mut request: impl FnMut(&Url, &str, usize, &dyn Fn() -> bool) -> Result<Zeroizing<Vec<u8>>>,
+) -> Result<Vec<u8>, ReleaseFetchError> {
+    let Some(accept) = release_accept(raw) else {
+        return Err(ReleaseFetchError::InvalidEndpoint);
+    };
+    if !(1..=512 * 1024).contains(&limit) {
+        return Err(ReleaseFetchError::InvalidEndpoint);
+    }
+    if !current() {
+        return Err(ReleaseFetchError::Cancelled);
+    }
+    let url = Url::parse(raw).map_err(|_| ReleaseFetchError::InvalidEndpoint)?;
+    let start = std::time::Instant::now();
+    let active = || current() && start.elapsed() < std::time::Duration::from_secs(25);
+    let mut data = request(&url, accept, limit, &active)
+        .map_err(|err| classify_release_error(&err, current))?;
+    if !current() {
+        return Err(ReleaseFetchError::Cancelled);
+    }
+    if data.len() > limit {
+        return Err(ReleaseFetchError::Network);
+    }
+    Ok(std::mem::take(&mut data))
+}
+
+pub(crate) fn plugin_index_url() -> String {
+    format!("{RELEASES}{MARKET_INDEX}")
+}
 
 // Check the original bytes, not just Url's canonical form: a default port,
 // userinfo, escaped separator or dot segment must not be normalized away.
 fn plugin_endpoint(raw: &str) -> bool {
-    let Some((tag, file)) = raw.strip_prefix(RELEASES).and_then(|p| p.split_once('/')) else {
+    let Some(path) = raw.strip_prefix(RELEASES) else {
         return false;
     };
-    if tag == "plugin-store-v1" {
-        return file == "index.json";
+    if matches!(path, MARKET_INDEX | "plugin-store-v1/index.json") {
+        return true;
     }
+    let Some((tag, file)) = path.split_once('/') else {
+        return false;
+    };
     let Some((run, attempt)) = tag.strip_prefix("plugins-").and_then(|p| p.split_once('-')) else {
         return false;
     };
@@ -176,16 +285,24 @@ fn release_get_only_authorizes_our_index_and_versioned_assets() {
     assert!(plugin_endpoint(&format!(
         "{RELEASES}plugins-128-1/example.focus-1.0.1-universal.fdplug"
     )));
-    let index = format!("{RELEASES}plugin-store-v1/index.json");
-    assert_eq!(
-        plugin_get(&Default::default(), &index, 1024, &|| false)
-            .unwrap_err()
-            .to_string(),
-        "Cancelled"
-    );
+    for tag in ["plugin-store-v1", "plugin-store-v2"] {
+        let index = format!("{RELEASES}{tag}/index.json");
+        assert!(plugin_endpoint(&index));
+        assert!(!plugin_endpoint(&format!("{RELEASES}{tag}/index.json?x=1")));
+        assert!(!plugin_endpoint(&format!("{RELEASES}{tag}/another.json")));
+        assert_eq!(
+            plugin_get(&Default::default(), &index, 1024, &|| false)
+                .unwrap_err()
+                .to_string(),
+            "Cancelled"
+        );
+    }
+    assert!(!plugin_endpoint(&format!(
+        "{RELEASES}plugin-store-v3/index.json"
+    )));
     assert!(
         plugin_transfer(
-            &index,
+            &plugin_index_url(),
             32 * 1024 * 1024 + 1,
             &|| true,
             |_, _, _, _| unreachable!()
@@ -196,7 +313,7 @@ fn release_get_only_authorizes_our_index_and_versioned_assets() {
 
 #[test]
 fn release_redirect_is_bounded_cancellable_and_does_not_expose_signed_queries() -> Result<()> {
-    let index = format!("{RELEASES}plugin-store-v1/index.json");
+    let index = plugin_index_url();
     let asset = "https://release-assets.githubusercontent.com/github-production-release-asset/123/asset?sig=a%2Fbc&sp=r";
     let mut requests = 0;
     let data = plugin_transfer(&index, 3, &|| true, |url, limit, _, location| {
@@ -266,4 +383,79 @@ fn rejects_unsafe_downloads_or_cancelled_requests_before_connecting() {
         get("https://api.github.com/", 1024, &|| false).unwrap_err(),
         "Cancelled"
     );
+}
+
+#[test]
+fn release_get_only_allows_exact_update_endpoints_and_maps_status() {
+    for invalid in [
+        "https://github.bwm.de5.net/CLI-Manager/releases/latest/latest.json",
+        "https://api.github.com/repos/dark-hxx/CLI-Manager/releases/latest",
+        "https://github.bwm.de5.net/CLI-Manager/releases/latest/latest.json?x=1",
+        "https://github.bwm.de5.net:443/CLI-Manager/releases/latest/latest.json",
+        "https://user@github.bwm.de5.net/CLI-Manager/releases/latest/latest.json",
+        "https://github.bwm.de5.net/CLI-Manager/releases/latest/latest.json#top",
+        "https://api.github.com/repos/other/CLI-Manager/releases/latest",
+        "https://api.github.com/repos/dark-hxx/CLI-Manager/releases",
+        "https://evil.example/latest.json",
+    ] {
+        assert_eq!(
+            release_get(&Default::default(), invalid, 1024, &|| true).unwrap_err(),
+            ReleaseFetchError::InvalidEndpoint
+        );
+    }
+    assert_eq!(
+        release_get(&Default::default(), GITHUB_LATEST_RELEASE_URL, 0, &|| true).unwrap_err(),
+        ReleaseFetchError::InvalidEndpoint
+    );
+    assert_eq!(
+        release_get(
+            &Default::default(),
+            GITHUB_LATEST_RELEASE_URL,
+            512 * 1024 + 1,
+            &|| true
+        )
+        .unwrap_err(),
+        ReleaseFetchError::InvalidEndpoint
+    );
+    assert_eq!(
+        release_get(
+            &Default::default(),
+            GITHUB_LATEST_RELEASE_URL,
+            1024,
+            &|| false
+        )
+        .unwrap_err(),
+        ReleaseFetchError::Cancelled
+    );
+
+    let data = release_transfer(
+        GITHUB_LATEST_RELEASE_URL,
+        64,
+        &|| true,
+        |url, accept, _, _| {
+            assert_eq!(url.as_str(), GITHUB_LATEST_RELEASE_URL);
+            assert_eq!(accept, "application/vnd.github+json");
+            Ok(Zeroizing::new(br#"{"version":"1.5.5"}"#.to_vec()))
+        },
+    )
+    .unwrap();
+    assert_eq!(data, br#"{"version":"1.5.5"}"#);
+
+    let err = release_transfer(
+        GITHUB_LATEST_RELEASE_URL,
+        64,
+        &|| true,
+        |_, accept, _, _| {
+            assert_eq!(accept, "application/vnd.github+json");
+            anyhow::bail!("Request failed (HTTP 429)")
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err, ReleaseFetchError::HttpStatus(429));
+
+    let err = release_transfer(GITHUB_LATEST_RELEASE_URL, 4, &|| true, |_, _, _, _| {
+        Ok(Zeroizing::new(vec![1, 2, 3, 4, 5]))
+    })
+    .unwrap_err();
+    assert_eq!(err, ReleaseFetchError::Network);
 }

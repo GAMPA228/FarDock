@@ -6,6 +6,10 @@ mod tasks;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -42,12 +46,12 @@ pub enum Confirm {
     Reopen,
     LegacyImport(PathBuf),
     DiscardTask(u64),
+    TerminatePlugin(u64),
     Remove(u64),
     RemoveProvider(u64),
     RemoveFolder(u64),
     StopFolder(u64, Vec<u64>),
     Clear,
-    Paste(u64, String),
     NativeHooks(Box<crate::settings::native::Review>),
     AgentHooks(Box<crate::subagents::setup::Plan>),
     ProviderDefault(Tool, Option<u64>),
@@ -78,6 +82,10 @@ pub struct Tab {
     pub(crate) preview: crate::terminal_view::Preview,
 }
 impl Tab {
+    pub(crate) fn is_plugin(&self) -> bool {
+        self.session().is_some_and(Session::is_plugin)
+    }
+
     pub fn live(&self) -> bool {
         match &self.process {
             Process::Starting => true,
@@ -237,6 +245,8 @@ pub struct Workspace {
     pub tab_scroll: ScrollHandle,
     pub(crate) tab_overflow: Option<crate::terminal_tabs::TabOverflow>,
     pub(crate) zoomed_pane: Option<u64>,
+    /// 终端全屏：临时隐藏项目栏，不改动保存的布局。
+    pub(crate) immersive: bool,
     pub(crate) tab_hover: crate::terminal_tabs::Hover,
     pub project_scroll: ScrollHandle,
     pub branch: Option<String>,
@@ -255,7 +265,6 @@ pub struct Workspace {
     pub(crate) hook_editor: crate::settings::HookEditor,
     pub preferences: crate::settings::Preferences,
     pub restoring: bool,
-    pub extensions: crate::extensions::Extensions,
     pub catalog: crate::providers::Catalog,
     pub menu: Option<crate::projects::Menu>,
     pub editor: Option<crate::editor::Editor>,
@@ -270,6 +279,10 @@ pub struct Workspace {
     next: u64,
     pub(crate) request: u64,
     notice: u64,
+    #[cfg(windows)]
+    maintenance_exit: Arc<AtomicBool>,
+    #[cfg(windows)]
+    maintenance_close_approved: Arc<AtomicBool>,
 }
 
 impl Workspace {
@@ -279,15 +292,32 @@ impl Workspace {
         cx.observe_window_activation(window, |ui, window, cx| {
             if !window.is_window_active() {
                 ui.release_enter();
-                if ui.selecting.take().is_some() {
+                let dismissed = ui.plugins.window_deactivated();
+                if ui.selecting.take().is_some() || dismissed {
                     cx.notify();
                 }
             }
         })
         .detach();
+        cx.observe_window_bounds(window, |ui, window, cx| {
+            // 系统手势等外部方式退出全屏时，同步恢复项目栏。
+            if ui.immersive && !window.is_fullscreen() {
+                ui.immersive = false;
+                cx.notify();
+            }
+        })
+        .detach();
         let view = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            view.update(cx, |ui, cx| ui.allow_window_close(cx))
+        let maintenance_exit = Arc::new(AtomicBool::new(false));
+        let maintenance_close_approved = Arc::new(AtomicBool::new(false));
+        let close_signal = Arc::clone(&maintenance_exit);
+        let approved_signal = Arc::clone(&maintenance_close_approved);
+        window.on_window_should_close(cx, move |window, cx| {
+            if approved_signal.swap(false, Ordering::AcqRel) {
+                return true;
+            }
+            let maintenance = close_signal.swap(false, Ordering::AcqRel);
+            view.update(cx, |ui, cx| ui.allow_window_close(window, maintenance, cx))
                 .unwrap_or(true)
         });
         let (initial_path, explorer_dir, reserved) = match initial {
@@ -305,6 +335,8 @@ impl Workspace {
             Ok((_, prefs, Err(e))) => (prefs, None, Some(format!("workspace.lock: {e}"))),
             Err(e) => (Settings::default(), None, Some(e.to_string())),
         };
+        #[cfg(windows)]
+        crate::platform::conpty::configure(prefs.appearance.terminal.bundled_conpty);
         prefs.session_sources.adopt_defaults();
         let mut ui = Self {
             plugins: Default::default(),
@@ -338,7 +370,6 @@ impl Workspace {
             hook_editor: Default::default(),
             preferences: Default::default(),
             restoring: false,
-            extensions: Default::default(),
             catalog: Default::default(),
             menu: None,
             selected: HashSet::new(),
@@ -348,6 +379,10 @@ impl Workspace {
             next: 1,
             request: 0,
             notice: 0,
+            #[cfg(windows)]
+            maintenance_exit: Arc::clone(&maintenance_exit),
+            #[cfg(windows)]
+            maintenance_close_approved: Arc::clone(&maintenance_close_approved),
             confirm: None,
             message: None,
             cursor: None,
@@ -359,6 +394,7 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             tab_overflow: None,
             zoomed_pane: None,
+            immersive: false,
             tab_hover: Default::default(),
             project_scroll: ScrollHandle::new(),
             branch: None,
@@ -368,7 +404,7 @@ impl Workspace {
         ui.begin_reopen(cx);
         #[cfg(windows)]
         if ui.workspace_writable() {
-            explorer::listen(explorer_dir, window, cx);
+            explorer::listen(explorer_dir, Arc::clone(&ui.maintenance_exit), window, cx);
         }
         #[cfg(not(windows))]
         let _ = explorer_dir;
@@ -405,6 +441,10 @@ impl Workspace {
                 self.storage_error = Some(self.t("写入线程已停止", "Storage stopped").into());
             }
         }
+    }
+
+    pub(crate) fn workspace_revision(&self) -> Option<u64> {
+        self.writer.as_ref().map(|w| w.revision)
     }
 
     pub(crate) fn workspace_writable(&self) -> bool {
@@ -502,7 +542,12 @@ impl Workspace {
     pub fn tab(&self, id: u64) -> Option<&Tab> {
         self.tabs.iter().find(|t| t.id == id)
     }
-    pub(crate) fn allow_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn allow_window_close(
+        &mut self,
+        window: &mut Window,
+        maintenance: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.plugins.busy {
             self.show(
                 self.t(
@@ -516,11 +561,16 @@ impl Workspace {
         if self.restoring
             || self.history_writing()
             || self.agents.setup_busy
-            || self.extensions.publishing()
             || !self.can_leave_provider_editor(cx)
         {
             false
-        } else if self.tabs.iter().any(Tab::live) || self.files.has_unsaved(None) {
+        } else if self.files.has_unsaved(None) {
+            self.ask(Confirm::Quit, cx);
+            false
+        } else if maintenance {
+            self.quit_with_snapshot(window, true, cx);
+            false
+        } else if self.tabs.iter().any(Tab::live) {
             self.ask(Confirm::Quit, cx);
             false
         } else {
@@ -566,10 +616,13 @@ impl Workspace {
     }
     pub fn reset_input(&mut self) {
         self.tab_hover = Default::default();
+        self.preferences.app_memory.close();
         self.commands = None;
         self.preedit.clear();
         self.find = None;
         self.menu = None;
+        self.plugins.surface_epoch += 1;
+        self.plugins.popup = None;
         self.tree_edit = None;
         self.rename_group = None;
         self.tree_drop = None;
@@ -585,7 +638,6 @@ impl Workspace {
         self.agents.reading = false;
         self.agents.clear_history();
         self.backups.blur();
-        self.extensions.blur();
         *self.proxy_panel = Default::default();
         self.preferences.recording = None;
         self.preferences.searching_status = false;
@@ -654,7 +706,7 @@ impl Workspace {
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.request += 1;
         let seq = self.request;
-        let check = cx.background_spawn(async move { model::project_path(&path) });
+        let check = cx.background_spawn(async move { model::project_input(&path) });
         cx.spawn(async move |this, cx| {
             let checked = check.await;
             let _ = this.update(cx, |ui, cx| {
@@ -928,10 +980,51 @@ impl Workspace {
         id
     }
 
+    pub(crate) fn open_plugin_terminal(
+        &mut self,
+        plugin: &str,
+        stream: crate::plugins::terminal_stream::Stream,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.project().filter(|p| p.ssh.is_none()).map(|p| p.id) else {
+            return;
+        };
+        if self.tabs.len() >= 32 || self.restoring {
+            return;
+        }
+        if self.page == Page::Settings {
+            self.leave_settings_for(None, cx);
+            if self.page != Page::Desk {
+                return;
+            }
+        }
+        let Ok((session, rx)) = Session::attach_plugin(stream, self.prefs.appearance.scrollback())
+        else {
+            self.show(
+                self.t("无法连接插件终端", "Could not connect plugin terminal"),
+                cx,
+            );
+            return;
+        };
+        // A plugin tab exists only after handshake. Never enter the project launch,
+        // provider, startup command or local history/restore paths.
+        let id = self.insert_tab(project, self.project_shell(), None, false, false);
+        let tab = self.tabs.last_mut().expect("inserted tab");
+        tab.shell_label = plugin.to_owned();
+        tab.process = Process::Open(Box::new(session));
+        self.reset_input();
+        self.desktop.add(id, self.prefs.appearance.splits.workspans);
+        self.focus_tab(id, cx);
+        self.follow_session(id, rx, cx);
+    }
+
     pub fn relaunch(&mut self, previous: u64, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == previous && !t.live()) else {
             return;
         };
+        if tab.is_plugin() {
+            return;
+        }
         if tab.tool.is_shell() && !self.prefs.shell_enabled(tab.tool) {
             self.show(
                 self.t(
@@ -980,6 +1073,8 @@ impl Workspace {
             return;
         };
         let path = item.path.clone();
+        let place = crate::wsl::place(item, self.prefs.shell);
+        let wsl = place.is_some();
         let profile = self.prefs.provider(item, tool);
         // Capture the target now, never retarget a running child when the binding changes.
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
@@ -999,7 +1094,7 @@ impl Workspace {
         let lang = self.lang();
         let agent_source = self.tab(id).and_then(|tab| tab.source.clone());
         let restart = agent_source.clone();
-        let agent_root = self.prefs.session_sources.get(tool).map(ToOwned::to_owned);
+        let agent_root = self.prefs.session_sources.root_in(tool, place.as_ref());
         let home = self.prefs.session_sources.home(tool).map(ToOwned::to_owned);
         let launch_home = home.clone();
         let enable_hook = self.prefs.appearance.notifications.enabled(tool);
@@ -1042,7 +1137,7 @@ impl Workspace {
                 .then(crate::subagents::bridge::Bridge::new)
                 .and_then(Result::ok)
                 .map(|mut bridge| {
-                    if tool == Tool::Codex {
+                    if tool == Tool::Codex && !wsl {
                         bridge.goals = crate::subagents::bridge::GoalStore::for_launch(
                             home.as_deref(),
                             &env,
@@ -1050,12 +1145,15 @@ impl Workspace {
                         );
                     }
                     bridge.native_transcript = matches!(tool, Tool::Claude | Tool::Codex)
-                        && transcript_root.as_deref().is_some_and(|path| {
-                            crate::session_history::native_source(tool, path, home.as_deref())
-                        });
+                        // 发行版的历史目录可能在启动后才加入，收到事件时再确定。
+                        && (wsl
+                            || transcript_root.as_deref().is_some_and(|path| {
+                                crate::session_history::native_source(tool, path, home.as_deref())
+                            }));
                     bridge
                 });
             let runtime = crate::terminal::Runtime {
+                wsl,
                 cmd_init,
                 home,
                 agent_key: bridge.as_ref().and_then(|b| b.key()),
@@ -1078,6 +1176,7 @@ impl Workspace {
                         tool,
                         &env,
                         runtime.home.as_deref(),
+                        place.as_ref(),
                         lang,
                         provider.as_mut(),
                     )?
@@ -1087,6 +1186,7 @@ impl Workspace {
                         &source,
                         &env,
                         runtime.home.as_deref(),
+                        place.as_ref(),
                         lang,
                         provider.as_mut(),
                     )?,
@@ -1159,11 +1259,14 @@ impl Workspace {
                         tab.process = Process::Open(Box::new(session));
                         ui.prefs.record(tab.project, tool);
                         ui.save();
+                        if wsl {
+                            // 发行版此时已在运行，读取其主目录不会额外启动它。
+                            ui.adopt_wsl_history(cx);
+                        }
                         if reveal {
                             ui.reveal_focused_tab();
                         }
-                        let same_source = agent_root.as_deref()
-                            == ui.prefs.session_sources.get(tool)
+                        let same_source = agent_root == ui.agent_root(id, tool)
                             && launch_home.as_deref() == ui.prefs.session_sources.home(tool);
                         if let Some(mut channel) = bridge {
                             channel.native_transcript &= same_source;
@@ -1179,6 +1282,13 @@ impl Workspace {
             }) else {
                 return;
             };
+            let _ = this.update(cx, |ui, cx| ui.follow_session(id, rx, cx));
+        })
+        .detach();
+    }
+
+    fn follow_session(&self, id: u64, rx: async_channel::Receiver<()>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
             while rx.recv().await.is_ok() {
                 let follow = this.update(cx, |ui, cx| {
                     let visible = ui.visible(id);
@@ -1190,7 +1300,8 @@ impl Workspace {
                         cx.notify();
                     }
                     tab.unread = !visible;
-                    if done {
+                    if done && !tab.is_plugin() {
+                        let tool = tab.tool;
                         let code = tab.session().and_then(Session::code);
                         ui.templates.drop_tab(id);
                         ui.agent_parent_exited(id);
@@ -1278,8 +1389,13 @@ impl Workspace {
             Some(Confirm::CloseDocuments(request)) => self.finish_close_documents(request, cx),
             Some(Confirm::ReplaceFiles(batch)) => self.start_batch(*batch, cx),
             Some(Confirm::Trash(selection)) => self.trash_files(selection, cx),
+            Some(Confirm::TerminatePlugin(id)) => {
+                if let Some(session) = self.tab(id).and_then(Tab::session) {
+                    session.terminate_plugin();
+                }
+            }
             Some(Confirm::Quit) => {
-                self.quit_with_snapshot(window, cx);
+                self.quit_with_snapshot(window, false, cx);
             }
             Some(Confirm::DiscardTask(id)) => {
                 if self.tab(id).is_some_and(|t| t.parked) {
@@ -1341,9 +1457,6 @@ impl Workspace {
                     .retain(|l| self.history_filter.is_some_and(|id| id != l.project));
                 self.save();
             }
-            Some(Confirm::Paste(id, text)) if self.active() == Some(id) => {
-                self.paste_to(id, &text, cx)
-            }
             _ => {}
         }
     }
@@ -1386,7 +1499,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.menu.is_some() || self.confirm.is_some() {
+        if self.menu.is_some() || self.confirm.is_some() || self.plugins.popup.is_some() {
             return;
         }
         if let Some(draft) = &mut self.tree_edit {
@@ -1405,7 +1518,6 @@ impl Workspace {
             || self.target_insert(&text)
             || self.preference_insert(&text)
             || self.pricing_insert(&text)
-            || self.extension_insert(&text)
             || self.proxy_insert(&text)
             || self.history_source_insert(&text)
             || self.history_insert(&text, cx)
@@ -1422,15 +1534,21 @@ impl Workspace {
         };
         if text.len() > 1024 * 1024 {
             self.show(self.t("粘贴上限为 1 MiB", "Paste limit: 1 MiB"), cx);
-        } else if text.contains(['\n', '\r']) {
-            self.ask(Confirm::Paste(id, text), cx);
         } else {
             self.paste_to(id, &text, cx);
         }
     }
     fn paste_to(&mut self, id: u64, text: &str, cx: &mut Context<Self>) {
         if let Some(session) = self.session(id) {
-            session.input(crate::keys::paste(text, session.mode()));
+            if !session.input(crate::keys::paste(text, session.mode())) && session.is_plugin() {
+                self.show(
+                    self.t(
+                        "未粘贴：插件终端只读、已断开或输入队列已满",
+                        "Paste rejected: read-only, disconnected or input queue full",
+                    ),
+                    cx,
+                );
+            }
             cx.notify();
         }
     }

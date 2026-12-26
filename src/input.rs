@@ -89,6 +89,7 @@ impl Workspace {
         if self.restoring
             || self.active().is_none()
             || self.menu.is_some()
+            || self.plugins.popup.is_some()
             || self.tree_edit.is_some()
             || self.find.is_some()
             || !self.preedit.is_empty()
@@ -162,7 +163,7 @@ impl Workspace {
             return true;
         }
         match action {
-            "fullscreen" => window.toggle_fullscreen(),
+            "fullscreen" => self.toggle_fullscreen(window, cx),
             "prev" | "next" if self.page == Page::Desk => {
                 // 原有 Alt + 方向键分屏焦点优先，不在一次按键中同时切换标签。
                 if key.modifiers.alt
@@ -227,6 +228,13 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if self.plugins.popup.is_some() {
+            if !self.live_input_key(event, cx) {
+                self.plugin_popup_key(&event.keystroke.key, event.is_held, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         let mapped = application_key(event, cfg!(target_os = "macos"));
         let command = mapped.is_some();
         let event = mapped.as_ref().unwrap_or(event);
@@ -265,7 +273,7 @@ impl Workspace {
                 .shortcut_action(key, self.active().is_some())
                 .is_none()
         {
-            if !event.is_held && self.allow_window_close(cx) {
+            if !event.is_held && self.allow_window_close(window, false, cx) {
                 window.remove_window();
             }
             cx.stop_propagation();
@@ -408,7 +416,6 @@ impl Workspace {
             || self.pricing_key(key, cx)
             || self.history_source_key(key, cx)
             || self.sessions_key(key, cx)
-            || self.extension_key(key, cx)
             || self.proxy_key(key, cx)
             || self.copy_ai_path_key(event, cx)
             || self.files_key(key, cx)
@@ -425,7 +432,7 @@ impl Workspace {
             } else if self.prefs.appearance.shortcut_action(key, false) == Some("fullscreen")
                 && !event.is_held
             {
-                window.toggle_fullscreen();
+                self.toggle_fullscreen(window, cx);
             } else if !m.control && !m.alt && !matches!(name, "escape" | "tab" | "enter") {
                 return;
             }
@@ -599,6 +606,12 @@ impl EntityInputHandler for Workspace {
         cx.notify();
     }
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+        if self.plugins.popup.is_some() {
+            if let Some(text) = item.text() {
+                self.insert_live_text(&text, cx);
+            }
+            return;
+        }
         self.paste_item(item, PasteKind::Normal, cx);
     }
     fn replace_text_in_range(
@@ -608,6 +621,11 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.plugins.popup.is_some() {
+            self.insert_live_text(text, cx);
+            self.unmark_text(window, cx);
+            return;
+        }
         if self.restoring || self.confirm.is_some() {
             return;
         }
@@ -635,7 +653,6 @@ impl EntityInputHandler for Workspace {
             && !self.target_insert(text)
             && !self.preference_insert(text)
             && !self.pricing_insert(text)
-            && !self.extension_insert(text)
             && !self.proxy_insert(text)
             && !self.history_source_insert(text)
             && !self.history_insert(text, cx)
@@ -657,6 +674,9 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.plugins.popup.is_some() && !self.editing_live_input() {
+            return;
+        }
         self.preedit = text.chars().filter(|c| !c.is_control()).collect();
         window.notify_text_input_changed(&self.focus);
         cx.notify();

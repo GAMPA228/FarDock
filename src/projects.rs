@@ -1,5 +1,7 @@
+mod launch;
+
 use crate::{
-    model::{Panel, Tool},
+    model::Panel,
     style::*,
     workspace::{Confirm, Page, Workspace},
 };
@@ -16,7 +18,7 @@ pub struct Menu {
     pub(crate) documents: Option<crate::files::DocumentMenu>,
     pub(crate) position: Point<Pixels>,
     colors: bool,
-    launch: Option<Tool>,
+    launch: Option<launch::Launcher>,
 }
 
 impl Menu {
@@ -39,6 +41,7 @@ impl Menu {
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
     Open,
+    Plugin,
     External,
     New,
     Right,
@@ -51,7 +54,6 @@ enum Action {
     Git,
     History,
     Sessions,
-    Extensions,
     Pin,
     Providers,
     Edit,
@@ -166,6 +168,12 @@ impl Workspace {
         }
         true
     }
+    /// 始终新开终端，允许同一项目同时运行多个会话。
+    pub fn new_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.choose(id, cx);
+        self.launch_project(cx);
+    }
+    /// 有运行中的终端时切换过去，否则新开。
     pub fn open_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
         self.choose(id, cx);
         if self
@@ -191,6 +199,13 @@ impl Workspace {
         }
     }
     fn project_action(&mut self, id: u64, action: Action, cx: &mut Context<Self>) {
+        if action == Action::Plugin {
+            let Some(menu) = self.menu.take().filter(|m| m.target == id) else {
+                return;
+            };
+            self.open_launcher(id, menu.position, true, cx);
+            return;
+        }
         if action == Action::Appearance {
             if let Some(menu) = self.menu.as_mut() {
                 menu.colors = !menu.colors;
@@ -275,7 +290,6 @@ impl Workspace {
             Action::Remove => self.ask(Confirm::Remove(id), cx),
             Action::Pin => self.toggle_project_pin(id, cx),
             Action::Providers => self.show_providers(id, cx),
-            Action::Extensions => self.open_project_extensions(id, cx),
             Action::Sessions => self.open_sessions(Some(id), cx),
             Action::History => {
                 self.navigate(Page::History, cx);
@@ -290,10 +304,7 @@ impl Workspace {
             }
 
             Action::Open => self.open_terminal(id, cx),
-            Action::New => {
-                self.choose(id, cx);
-                self.launch_project(cx);
-            }
+            Action::New => self.new_terminal(id, cx),
             Action::Down | Action::Right => {
                 if self.layout_locked(cx) {
                     return;
@@ -330,18 +341,6 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn launch_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(id) = self.project_id() else {
-            self.new_project(None, cx);
-            return;
-        };
-        self.popup(id, position, cx);
-        let tool = self.default_tool();
-        if let Some(menu) = &mut self.menu {
-            menu.launch = Some(tool);
-        }
-    }
-
     pub fn menu_key(&mut self, key: &str, window: &gpui::Window, cx: &mut Context<Self>) {
         if self.menu.as_ref().is_some_and(|m| m.tasks) {
             if key == "escape" {
@@ -366,71 +365,7 @@ impl Workspace {
             self.tab_menu_key(key, cx);
             return;
         }
-        let Some(menu) = self.menu.as_mut() else {
-            return;
-        };
-        match (key, menu.launch) {
-            ("escape", _) => self.menu = None,
-            ("enter", Some(tool)) => {
-                self.menu = None;
-                self.launch(tool, false, cx);
-            }
-            ("up" | "down", Some(tool)) => {
-                let options: Vec<_> = self.prefs.enabled_shells().chain(Tool::CLIS).collect();
-                let i = options
-                    .iter()
-                    .position(|&it| it == tool)
-                    .unwrap_or_default();
-                let step = if key == "up" { options.len() - 1 } else { 1 };
-                menu.launch = Some(options[(i + step) % options.len()]);
-            }
-            _ => return,
-        }
-        cx.notify();
-    }
-
-    fn session_options(&self, tool: Tool, p: Theme, cx: &Context<Self>) -> gpui::Div {
-        col().children(
-            self.prefs
-                .enabled_shells()
-                .chain(Tool::CLIS)
-                .enumerate()
-                .map(|(index, option)| {
-                    col()
-                        .flex_none()
-                        .when(index == 0 || option == Tool::CLIS[0], |el| {
-                            el.child(
-                                text(if index == 0 { "Shell" } else { "CLI" }, 11., p.muted)
-                                    .py(px(5.))
-                                    .px(px(8.)),
-                            )
-                        })
-                        .child(
-                            row()
-                                .id(("session-tool", index))
-                                .h(px(30.))
-                                .px(px(8.))
-                                .gap(px(8.))
-                                .cursor_pointer()
-                                .rounded_md()
-                                .when(tool == option, |r| r.bg(rgb(p.hover)))
-                                .hover(move |r| r.bg(rgb(p.active)))
-                                .child(crate::editor::tool_icon(option, p))
-                                .child(
-                                    text(self.prefs.tool_label(option).to_owned(), 13., p.text)
-                                        .flex_1()
-                                        .truncate(),
-                                )
-                                .when(self.default_tool() == option, |r| {
-                                    r.child(icon(CHECK, 13., p.accent))
-                                })
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    ui.menu = None;
-                                    ui.launch(option, false, cx);
-                                })),
-                        )
-                }),
-        )
+        self.launcher_key(key, cx);
     }
 
     fn icon_choices(&self, id: u64, theme: Theme, cx: &Context<Self>) -> gpui::Div {
@@ -541,6 +476,12 @@ impl Workspace {
         height: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        // 新建终端菜单从右侧工具栏弹出，跟随侧栏配色而不是窗口主题。
+        let p = if menu.launch.is_some() {
+            self.side_theme()
+        } else {
+            p
+        };
         let id = menu.target;
         let folder = self.prefs.folder(id).is_some();
         let pinned = self.prefs.project(id).is_some_and(|p| p.pinned);
@@ -584,6 +525,12 @@ impl Workspace {
                     t("克隆项目配置", "Clone project profile"),
                 ),
             ]);
+            if menu.launch.is_none() && !self.plugin_terminals(id).is_empty() {
+                items.insert(
+                    1,
+                    (Action::Plugin, TERMINAL, t("插件终端…", "Plugin terminal…")),
+                );
+            }
         }
         items.push((
             Action::Select,
@@ -607,11 +554,6 @@ impl Workspace {
                 (Action::Reveal, FOLDER, t("打开所在目录", "Open folder")),
                 (Action::Files, GRID, t("浏览文件", "Browse files")),
                 (Action::Sessions, HISTORY, t("会话历史", "Session history")),
-                (
-                    Action::Extensions,
-                    SLIDERS,
-                    t("项目扩展", "Project extensions"),
-                ),
                 (Action::Git, BRANCH, t("Git 变更", "Git changes")),
                 (Action::History, HISTORY, t("启动记录", "Recent launches")),
                 (
@@ -735,13 +677,21 @@ impl Workspace {
         });
         let list = p
             .floating_menu(("project-menu", id))
-            .w(px(if self.lang() == crate::model::Language::English {
-                196.
-            } else if folder {
-                168.
-            } else {
-                176.
-            }))
+            .w(px(
+                if menu
+                    .launch
+                    .as_ref()
+                    .is_some_and(|launch| launch.has_plugins())
+                {
+                    288.
+                } else if self.lang() == crate::model::Language::English {
+                    196.
+                } else if folder {
+                    168.
+                } else {
+                    176.
+                },
+            ))
             .max_h(px(height - 44.))
             .overflow_y_scroll()
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
@@ -749,8 +699,9 @@ impl Workspace {
                 cx.notify();
             }))
             .children(entries)
-            .when_some(menu.launch, |el, tool| {
-                el.child(self.session_options(tool, p, cx))
+            .when_some(menu.launch.as_ref(), |el, launch| {
+                el.track_scroll(&launch.scroll)
+                    .children(self.session_options(id, launch, p, cx))
             });
         deferred(
             anchored()
@@ -766,6 +717,14 @@ impl Workspace {
 #[cfg(windows)]
 fn external_terminal(dir: &Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
+    if let Some((distro, dir)) = crate::wsl::unc(dir) {
+        // CMD 不支持 UNC 工作目录；直接在项目所在发行版打开。
+        std::process::Command::new(crate::terminal::system_program("wsl.exe").trim_matches('"'))
+            .args(["--distribution", &distro, "--cd", &dir])
+            .creation_flags(0x00000010)
+            .spawn()?;
+        return Ok(());
+    }
     let root = std::env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?;
     std::process::Command::new(Path::new(&root).join("System32/cmd.exe"))
         .arg("/D")

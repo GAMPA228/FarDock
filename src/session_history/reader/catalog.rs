@@ -1,9 +1,6 @@
 //! 历史索引只缓存标题、身份和对话的文件偏移。打开详情或搜索前始终重新核对原件。
 use super::{Candidate, Entry, Index, Sources, TOOLS, collect, same_directory};
-use crate::{
-    model::Tool,
-    session_history::{resume, transcript},
-};
+use crate::{model::Tool, session_history::transcript};
 use sha1::{Digest, Sha1};
 use std::{
     collections::{HashMap, HashSet},
@@ -61,12 +58,20 @@ impl Messages {
     }
 }
 
-fn decode(tool: Tool, line: &[u8]) -> serde_json::Result<Option<(bool, String, bool)>> {
+fn decode(
+    tool: Tool,
+    line: &[u8],
+    pair: Option<&mut transcript::EventPair>,
+) -> serde_json::Result<Option<(bool, String, bool)>> {
     let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
     if line.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
     }
-    serde_json::from_slice(line).map(|record| transcript::dialogue(tool, &record))
+    serde_json::from_slice(line).map(|record| {
+        transcript::dialogue(tool, &record).filter(|(user, body, fallback)| {
+            !*fallback || !pair.is_some_and(|pair| pair.duplicate(&record, *user, body))
+        })
+    })
 }
 
 fn inspect(
@@ -77,14 +82,20 @@ fn inspect(
     current: &impl Fn() -> bool,
 ) -> io::Result<Option<Entry>> {
     let mut reader = file.open()?;
-    file.file_id = Some(crate::files::text_buffer::identity(&reader)?.0);
+    // 9P 不保证返回稳定的文件 ID，发行版内的记录只按大小和时间复核。
+    file.file_id = if crate::wsl::unc(&file.path).is_some() {
+        None
+    } else {
+        Some(crate::files::text_buffer::identity(&reader)?.0)
+    };
     let head = file.header(&mut reader, tool, current)?;
     reader.rewind()?;
     let mut messages = Messages::default();
     let mut events = Messages::default();
+    let mut pair = transcript::EventPair::default();
     let mut malformed = false;
     let limited = transcript::read_lines(&mut reader, current, |at, line| {
-        match decode(tool, line) {
+        match decode(tool, line, Some(&mut pair)) {
             Ok(Some((user, text, fallback))) => {
                 // Codex 的 event_msg 通常重复 response_item，只有整个文件无正式消息时才采用。
                 let range = at..at + line.len() as u64;
@@ -158,15 +169,14 @@ pub(in crate::session_history) fn catalog(
     let mut work = Vec::new();
     let mut total = 0;
     for (slot, tool) in TOOLS.into_iter().enumerate() {
-        let Some(root) = sources.get(tool) else {
-            continue;
-        };
-        let files = collect(root, &mut result.stats[slot], &current);
-        if !current() {
-            return Index::default();
+        for root in sources.roots(tool) {
+            let files = collect(&root.path, &mut result.stats[slot], &current);
+            if !current() {
+                return Index::default();
+            }
+            total += files.len();
+            work.push((slot, tool, root, files));
         }
-        total += files.len();
-        work.push((slot, tool, root, files));
     }
     let zone = jiff::tz::TimeZone::system();
     let mut seen = HashSet::new();
@@ -175,7 +185,8 @@ pub(in crate::session_history) fn catalog(
     progress(done, total, &result.entries);
     for (slot, tool, root, files) in work {
         let stats = &mut result.stats[slot];
-        let native_source = resume::native_source(tool, root, sources.home(tool));
+        let native_source = root.native;
+        let root = root.path.as_path();
         for file in files {
             if !current() {
                 return Index::default();
@@ -365,7 +376,7 @@ fn search_file(
         let mut event = None;
         let mut official = false;
         transcript::read_lines(&mut file, current, |_, line| {
-            if let Ok(Some((_, body, fallback))) = decode(entry.tool, line) {
+            if let Ok(Some((_, body, fallback))) = decode(entry.tool, line, None) {
                 if fallback {
                     if !official && event.is_none() {
                         event = snippet(&body, query);
@@ -392,7 +403,7 @@ fn search_file(
             line.resize((range.end - range.start) as usize, 0);
             reader.read_exact(&mut line)?;
             previous = range.end;
-            if let Some((_, body, _)) = decode(entry.tool, &line)?
+            if let Some((_, body, _)) = decode(entry.tool, &line, None)?
                 && let Some(text) = snippet(&body, query)
             {
                 hit = Some(text);

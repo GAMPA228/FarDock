@@ -1,5 +1,5 @@
 use super::{MANIFEST, MAX_BYTES, MAX_ENTRIES, Manifest, SIGNATURE, open, safe_path, verify_inner};
-use crate::extensions::local_drive_metadata;
+use crate::local_fs::local_drive_metadata;
 use anyhow::{Result, ensure};
 use std::{
     collections::HashSet,
@@ -84,8 +84,8 @@ pub(super) fn archive(file: File) -> Result<ZipArchive<BufReader<File>>> {
 pub(in crate::plugins) fn unpack(
     path: &Path,
     dest: &Path,
-    trusted: Option<&[u8; 32]>,
-) -> Result<Manifest> {
+    trusted: super::Trust<'_>,
+) -> Result<(Manifest, super::Origin)> {
     ensure!(
         path.extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("fdplug")),

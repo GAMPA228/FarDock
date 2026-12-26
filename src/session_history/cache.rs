@@ -1,7 +1,7 @@
 //! 索引仅是可丢弃的加速层。磁盘记录不能直接用作列表或操作目标；
 //! 必须通过 catalog 的目录枚举、文件指纹与身份检查，重新计算父链。
 use super::reader::{Entry, Index, Sources};
-use crate::{extensions::local_drive_metadata, provider::platform};
+use crate::{local_fs::local_drive_metadata, provider::platform};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -10,7 +10,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const VERSION: u8 = 1;
+// 新版会补读长头部并识别 Codex 的 item_completed，旧快照不再复用错误归属和计数。
+const VERSION: u8 = 2;
 const LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Deserialize)]

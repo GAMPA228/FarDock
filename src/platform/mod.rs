@@ -1,8 +1,15 @@
 //! Native capabilities used by the shared workspace and Git services.
+pub(crate) mod app_memory;
+#[cfg(windows)]
+#[path = "windows/conpty.rs"]
+pub(crate) mod conpty;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod curl;
 #[cfg(target_os = "macos")]
 pub(crate) use curl as online;
+#[cfg(windows)]
+#[path = "windows/github_release.rs"]
+pub(crate) mod github_release;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -19,8 +26,8 @@ mod windows;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
-    MONO_FONTS, UI_FONTS, bridge, cli_config, credentials, extensions, file_clipboard, files,
-    notifications, paths, recovery, shell, system_language,
+    MONO_FONTS, UI_FONTS, bridge, cli_config, credentials, file_clipboard, files, notifications,
+    paths, recovery, safe_fs, shell, system_language,
 };
 #[cfg(windows)]
 pub(crate) use windows::{credentials, file_clipboard, online, paths, shell, system_language};

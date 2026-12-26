@@ -4,7 +4,7 @@ use crate::{
 };
 use gpui::{Context, Div, ElementInputHandler, FontWeight, Keystroke, canvas, prelude::*, px, rgb};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Line {
     pub query: String,
     caret: usize,
@@ -96,7 +96,7 @@ impl Workspace {
     pub(crate) fn line_field_with_preedit(
         &self,
         line: &Line,
-        placeholder: &'static str,
+        placeholder: &str,
         preedit: &str,
         p: Theme,
         cx: &Context<Self>,

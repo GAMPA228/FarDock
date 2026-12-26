@@ -1,5 +1,5 @@
 use super::*;
-use crate::extensions::local_drive_metadata;
+use crate::local_fs::local_drive_metadata;
 use std::{fs, io::Write, path::Path};
 use tempfile::{Builder, NamedTempFile};
 
@@ -112,11 +112,10 @@ impl Host {
             .tempfile_in(self.store.subdir("staging")?)?;
         tmp.write_all(&bytes)?;
         let tmp = tmp.into_temp_path();
-        let mut preview = self
-            .store
-            .inspect(&crate::plugins::registry::Registry::default(), tmp.as_ref())?;
+        let mut preview = self.store.inspect_official(tmp.as_ref())?;
         ensure!(
-            preview.signed() && *preview == candidate.manifest,
+            preview.origin == crate::plugins::trust::Origin::Official
+                && *preview == candidate.manifest,
             "插件签名缺失或清单与目录不符 / Unsigned or mismatched store package"
         );
         ensure!(current(), CANCELLED);

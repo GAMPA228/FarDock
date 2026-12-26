@@ -16,6 +16,30 @@ fn fixture(tool: Tool, content: &str) -> anyhow::Result<(tempfile::TempDir, read
 }
 
 #[test]
+fn handoff_item_completed_dialogue_matches_title_details_and_search() -> anyhow::Result<()> {
+    let user = |text| json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":text}]}}});
+    let rows = [
+        user("<user_instructions>injected"),
+        json!({"type":"event_msg","payload":{"type":"user_message","message":"从手机继续"}}),
+        user("从手机继续"),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"Text","text":"移动端回应"}]}}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning","content":[{"type":"text","text":"hidden"}]}}}),
+        user("从手机继续"),
+    ];
+    let text = rows.map(|row| row.to_string()).join("\n");
+    let (_tmp, entry) = fixture(Tool::Codex, &text)?;
+    assert_eq!(entry.message_count, 3);
+    assert_eq!(entry.title, "从手机继续");
+    let doc = Document::scan(entry, &|| true)?;
+    assert_eq!(doc.messages, 3);
+    assert_eq!(doc.turns, 2);
+    let ids = doc.indexes(View::Conversation, Filter::All, false);
+    assert_eq!(doc.search(&ids, "移动端", &|| true)?, [1]);
+    assert!(doc.search(&ids, "hidden", &|| true)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn page_search_and_jump_across_1906_messages_reject_late_or_changed_files() -> anyhow::Result<()> {
     let mut text = String::new();
     let message = "问🦀".repeat(485);
@@ -121,7 +145,7 @@ fn codex_deduplicates_events_and_projects_tool_patch_and_context() -> anyhow::Re
     assert!(doc.full(changed[0])?.contains("+new"));
     let report = doc.usage(&|| true)?.unwrap();
     assert_eq!(report.totals(), [280, 40, 20, 0]);
-    assert_eq!(report.context, Some((200, 1024)));
+    assert_eq!(report.context, Some((200, Some(1024))));
     Ok(())
 }
 
@@ -190,22 +214,25 @@ fn unicode_case_mapping_preserves_highlight_boundaries() {
 fn markdown_search_sees_the_visible_text_not_original_markup_offsets() {
     use std::cell::RefCell;
     let seen = RefCell::new(Vec::new());
-    let parts = crate::subagents::markdown_with_search(
+    let parts = crate::subagents::markdown_with(
         "# Title\n> **中文** and `code`\n```rs\n  fn code() {}\n```",
         "Consolas",
         crate::style::Theme::new(false),
         13.,
-        &|plain| {
-            seen.borrow_mut().push(plain.to_owned());
-            document::ranges(plain, "CODE", 100)
-                .into_iter()
-                .map(|range| (range, gpui::HighlightStyle::default()))
-                .collect()
+        &|plain, _, _| {
+            let hits = document::ranges(&plain, "CODE", 100);
+            assert!(hits.iter().all(|hit| &plain[hit.clone()] == "code"));
+            seen.borrow_mut().push((plain, hits.len()));
+            gpui::Empty.into_any_element()
         },
     );
     assert_eq!(parts.len(), 3);
     assert_eq!(
         seen.into_inner(),
-        ["Title", "▎ 中文 and code", "  fn code() {}"]
+        [
+            ("Title".to_owned(), 0),
+            ("▎ 中文 and code".to_owned(), 1),
+            ("  fn code() {}".to_owned(), 1)
+        ]
     );
 }
