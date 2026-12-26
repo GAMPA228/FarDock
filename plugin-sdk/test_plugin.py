@@ -36,7 +36,7 @@ class PluginTest(unittest.TestCase):
     def test_generated_native_is_standalone(self):
         src = self.root / "native"
         init(src, "sample.tool", "native")
-        self.assertTrue((src / "sdk/src/lib.rs").is_file())`n        self.assertTrue((src / "sdk/src/component.rs").is_file())
+        self.assertTrue((src / "sdk/src/lib.rs").is_file())
         self.assertTrue((src / "sdk/src/component.rs").is_file())
         self.assertIn('"sample.tool"', (src / "src/main.rs").read_text("utf8"))
         for target, suffix in [("windows-x64", ".exe"), ("darwin-arm64", ""), ("darwin-x64", "")]:
