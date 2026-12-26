@@ -46,6 +46,18 @@ class ReleaseTests(unittest.TestCase):
     def sign(self):
         store.sign(self.inputs, self.outputs, self.key, self.tag, 1001)
 
+    def test_extended_commands_cannot_replace_the_legacy_index(self):
+        self.sign()
+        index = self.outputs / "index.json"
+        payload = store.loads(base64.b64decode(store.loads(index.read_bytes())["payload"]))
+        payload["entries"][0]["manifest"]["requires"] = ["commands.v2"]
+        data = store.encode(payload)
+        index.write_bytes(store.encode({"payload": store.b64(data), "signature": store.b64(self.key.sign(data))}))
+        with patch.object(publish, "STABLE", "plugin-store-v1"), patch.object(publish, "gh") as gh, \
+                self.assertRaisesRegex(ValueError, "commands.v2"):
+            publish.publish(self.outputs, "local", self.tag, 1001, False, self.public)
+        gh.assert_not_called()
+
     def test_only_declared_platforms_and_plugins_can_be_signed(self):
         native = self.root / "plugins" / "demo.native"
         native.mkdir()
@@ -144,9 +156,14 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing"):
             self.sign()
 
+    def legacy_index(self):
+        payload = store.encode({"schema": 1, "serial": 1, "entries": [], "revoked": []})
+        return store.encode({"payload": store.b64(payload), "signature": store.b64(self.key.sign(payload))})
+
     def test_corrupt_readback_never_updates_pointer(self):
         self.sign()
-        with patch.object(publish, "gh", return_value=b"reviewed"), patch.object(publish, "create") as create:
+        with patch.object(publish, "gh", side_effect=[b"reviewed", self.legacy_index(), b"corrupt"]), \
+                patch.object(publish, "create") as create:
             with self.assertRaisesRegex(ValueError, "published bytes differ"):
                 publish.publish(self.outputs, "reviewed", self.tag, 1001, True, self.public)
             self.assertEqual([c.args[0] for c in create.call_args_list], [self.tag])
@@ -185,10 +202,13 @@ class ReleaseTests(unittest.TestCase):
             if args[0] == "api":
                 return b"reviewed"
             if args[:2] == ("release", "create"):
+                self.assertIn(args[2], (self.tag, "plugin-store-v2"))
                 self.assertIn("--latest=false", args)
                 self.assertIn("--prerelease", args)
                 return b""
             if args[:2] == ("release", "download"):
+                if args[2] == "plugin-store-v1":
+                    return self.legacy_index()
                 return (self.outputs / args[args.index("--pattern") + 1]).read_bytes()
             self.fail("unexpected workflow command")
 
