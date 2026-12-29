@@ -10,15 +10,19 @@ pub(crate) use menu::FileMenu;
 mod code_view;
 mod drag;
 pub(crate) use drag::FileDrag;
+mod diff;
 mod editing;
 mod editor;
 mod encoding;
 mod layout;
-mod lexer;
+pub(crate) use layout::fit as fit_code_row;
+pub(crate) mod lexer;
 mod markdown;
 pub(crate) mod markdown_blocks;
 mod overview;
 mod pane;
+use diff::DiffTab;
+pub(crate) use diff::{DiffGroup, DiffKey};
 mod picture;
 mod residency;
 mod search;
@@ -162,6 +166,16 @@ impl Issue {
                 "Collapse another folder to show more files",
             ),
         }
+    }
+}
+
+pub(crate) fn external_open_label(path: &Path) -> Option<(&'static str, &'static str)> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "html" | "htm" => Some(("浏览器预览", "Preview in browser")),
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" => {
+            Some(("用默认程序打开", "Open with default app"))
+        }
+        _ => None,
     }
 }
 
@@ -334,6 +348,9 @@ pub(crate) struct Files {
     monitor: watch::Monitor,
     zoom: Option<u8>,
     drafts: std::collections::BTreeMap<editor::Key, pane::Document>,
+    diff_tabs: std::collections::BTreeMap<DiffKey, DiffTab>,
+    pub(crate) active_diff: Option<DiffKey>,
+    next_diff_request: u64,
     preview: Option<markdown::Preview>,
     active_draft: Option<editor::Key>,
     focused: bool,
@@ -380,14 +397,27 @@ impl Files {
                     .is_some_and(|k| Some(k.project) == project)
             }),
             typing: self.typing
-                && self
+                && (self
                     .active_draft
                     .as_ref()
-                    .is_some_and(|k| Some(k.project) == project),
+                    .is_some_and(|k| Some(k.project) == project)
+                    || self
+                        .active_diff
+                        .as_ref()
+                        .is_some_and(|k| Some(k.project) == project)),
             active_draft: self
                 .active_draft
                 .take()
                 .filter(|key| Some(key.project) == project),
+            diff_tabs: std::mem::take(&mut self.diff_tabs)
+                .into_iter()
+                .filter(|(key, _)| Some(key.project) == project)
+                .collect(),
+            active_diff: self
+                .active_diff
+                .take()
+                .filter(|key| Some(key.project) == project),
+            next_diff_request: self.next_diff_request,
             tab_scroll: self.tab_scroll.clone(),
             open_serial: self.open_serial + 1,
             clipboard: self
@@ -915,6 +945,31 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_open_actions_are_limited_to_supported_document_extensions() {
+        for path in ["page.html", "page.HTM"] {
+            assert_eq!(
+                external_open_label(Path::new(path)),
+                Some(("浏览器预览", "Preview in browser"))
+            );
+        }
+        for path in [
+            "paper.pdf",
+            "letter.doc",
+            "letter.docx",
+            "data.xls",
+            "data.xlsx",
+        ] {
+            assert_eq!(
+                external_open_label(Path::new(path)),
+                Some(("用默认程序打开", "Open with default app"))
+            );
+        }
+        for path in ["source.rs", "image.png", "no-extension"] {
+            assert_eq!(external_open_label(Path::new(path)), None);
+        }
+    }
 
     #[test]
     fn compact_branch_uses_the_leaf_for_actions_and_retains_real_depth_on_reopen() {

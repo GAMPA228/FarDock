@@ -42,6 +42,15 @@ pub(crate) struct Sidebar {
     pub(super) resources: Vec<(usize, bool)>,
 }
 
+impl Sidebar {
+    /// 只替换出厂皮肤，另外选过的不动。
+    pub(super) fn follow_frame(&mut self) {
+        if self.skin == Self::default().skin {
+            self.skin = 0;
+        }
+    }
+}
+
 impl Default for Sidebar {
     fn default() -> Self {
         Self {
@@ -255,10 +264,10 @@ impl Workspace {
         };
         let options = [
             (
-                self.t("跟随终端", "Follow Terminal"),
+                self.t("跟随工作台", "Follow workspace"),
                 self.t(
-                    "沿用当前终端主题生成面板颜色。",
-                    "Use the current terminal colors.",
+                    "与标签栏、信息栏使用同一组颜色。",
+                    "Same colors as the tab and info bars.",
                 ),
             ),
             (
@@ -416,6 +425,20 @@ impl Workspace {
             },
             cx,
         ));
+        let counts = option(
+            self.t("显示项目树计数", "Show project tree counts"),
+            self.t(
+                "在文件夹旁显示项目数，在项目旁显示运行中的终端数。",
+                "Show project counts next to folders and live terminal counts next to projects.",
+            ),
+        )
+        .child(self.preference_switch(
+            "side-counts",
+            a.counts,
+            p,
+            |ui, _| ui.prefs.appearance.counts = !ui.prefs.appearance.counts,
+            cx,
+        ));
         let merged = option(
             self.t("侧边栏快捷切换", "Sidebar quick switching"),
             self.t(
@@ -468,6 +491,7 @@ impl Workspace {
             .child(text(self.t("侧栏密度", "Sidebar density"), 12., p.sub).mb(px(5.)))
             .child(self.sidebar_choices(false, width, p, cx))
             .child(filter)
+            .child(counts)
             .child(merged)
             .child(single)
             .child(cat)

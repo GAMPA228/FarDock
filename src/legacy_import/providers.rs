@@ -7,6 +7,103 @@ use serde_json::Value;
 
 pub(super) type Ids = HashMap<(&'static str, String), u64>;
 
+pub(crate) struct SwitchRows {
+    pub providers: Vec<Vec<String>>,
+    pub keys: Vec<Vec<String>>,
+    pub settings: Vec<Vec<String>>,
+}
+
+/// CC Switch 与旧版目录共享同一原生配置结构，但不读取项目、偏好或 Home。
+pub(crate) fn cc_rows(path: &Path) -> io::Result<SwitchRows> {
+    let invalid = io::ErrorKind::InvalidData;
+    let db = open_db(path).map_err(|_| invalid)?;
+    db.query(c"PRAGMA trusted_schema=OFF", None, &|| true, |_| Ok(true))?;
+    db.query(c"BEGIN", None, &|| true, |_| Ok(true))?;
+    let mut has_settings = false;
+    // 不接受同名视图或虚拟表；所有表在同一个只读事务内取样，包括 WAL。
+    db.query(
+        c"SELECT type, sql, lower(name) FROM sqlite_master WHERE lower(name) IN ('providers','provider_api_keys','settings')",
+        None,
+        &|| true,
+        |r| {
+            if r.text(0) != "table" || !r.text(1).to_ascii_lowercase().starts_with("create table ") {
+                return Err(invalid.into());
+            }
+            has_settings |= r.text(2) == "settings";
+            Ok(true)
+        },
+    )?;
+    let mut settings = Vec::new();
+    if has_settings {
+        db.query(
+            c"SELECT key, value FROM settings WHERE key IN ('common_config_codex','common_config_claude','common_config_claude-code')",
+            None, &|| true, |row| {
+                if settings.len() == 3 {
+                    return Err(invalid.into());
+                }
+                settings.push(vec![row.text(0), row.text(1)]);
+                Ok(true)
+            }
+        )?;
+    }
+    let mut budget = 32 * 1024 * 1024;
+    let mut table =
+        |name: &str, fields: &[&str], required: &[&str]| -> io::Result<Vec<Vec<String>>> {
+            let data = read_table(&db, name, fields)?;
+            if data.limited
+                || (!data.columns.is_empty() || name == "providers") && !data.has_required(required)
+            {
+                return Err(invalid.into());
+            }
+            let bytes = data.rows.iter().flatten().map(String::len).sum::<usize>();
+            if bytes > budget {
+                return Err(invalid.into());
+            }
+            budget -= bytes;
+            Ok(data.rows)
+        };
+    Ok(SwitchRows {
+        providers: table(
+            "providers",
+            &[
+                "id",
+                "app_type",
+                "name",
+                "settings_config",
+                "website_url",
+                "category",
+                "notes",
+                "meta",
+                "sort_index",
+            ],
+            &["id", "app_type", "name", "settings_config"],
+        )?,
+        keys: table(
+            "provider_api_keys",
+            &[
+                "provider_id",
+                "app_type",
+                "label",
+                "api_key",
+                "enabled",
+                "is_active",
+                "sort_index",
+            ],
+            &["provider_id", "app_type", "api_key"],
+        )?,
+        settings,
+    })
+}
+
+/// 仅转换已拆出凭据的文档；选中项由 CC Switch 导入流程单独加密。
+pub(crate) fn cc_provider(row: &[String]) -> Option<(Provider, bool)> {
+    if row.len() != 9 {
+        return None;
+    }
+    let entry = parse_entry(row, &[], &mut Summary::default())?;
+    Some((entry.provider, entry.enabled))
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Catalog {
     entries: Vec<Entry>,
@@ -19,7 +116,6 @@ struct Entry {
     source: String,
     provider: Provider,
     enabled: bool,
-    current: bool,
 }
 
 pub(super) fn bindings(raw: &str, summary: &mut Summary) -> Vec<(Tool, String)> {
@@ -81,7 +177,6 @@ fn read_catalog(db: &Connection, summary: &mut Summary) -> io::Result<Catalog> {
             "category",
             "notes",
             "meta",
-            "is_current",
             "sort_index",
         ],
     )?;
@@ -104,7 +199,7 @@ fn read_catalog(db: &Connection, summary: &mut Summary) -> io::Result<Catalog> {
     summary.limited |= providers.limited || keys.limited;
     providers
         .rows
-        .sort_by_key(|row| row[9].parse::<i64>().unwrap_or_default());
+        .sort_by_key(|row| row[8].parse::<i64>().unwrap_or_default());
     keys.rows
         .sort_by_key(|row| row[6].parse::<i64>().unwrap_or_default());
     let mut pools = HashMap::<(String, String), Vec<Vec<String>>>::new();
@@ -270,13 +365,12 @@ fn parse_entry(row: &[String], pool: &[Vec<String>], summary: &mut Summary) -> O
             managed: Some(managed),
         },
         enabled: meta["enabled"] != false,
-        current: row[8] == "1",
     })
 }
 
 impl Catalog {
     pub(super) fn has_preferences(&self) -> bool {
-        self.home.is_some() || !self.common.is_empty() || self.entries.iter().any(|e| e.current)
+        self.home.is_some() || !self.common.is_empty()
     }
 
     pub(super) fn merge(
@@ -334,13 +428,6 @@ impl Catalog {
                 id
             };
             ids.insert((tool.command(), entry.source.clone()), id);
-            if preferences
-                && entry.current
-                && entry.enabled
-                && !settings.set_default_provider(tool, Some(id))
-            {
-                summary.skipped_providers += 1;
-            }
         }
         ids
     }

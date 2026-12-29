@@ -163,6 +163,7 @@ pub struct Session {
     pub(crate) wsl: Option<crate::wsl::Place>,
     pub(crate) id: uuid::Uuid,
     pub(crate) started: std::time::Instant,
+    root: Option<u32>,
     pub(crate) cwd: std::path::PathBuf,
     pub term: Arc<FairMutex<Term<Bridge>>>,
     signals: Arc<Signals>,
@@ -180,6 +181,14 @@ pub struct Runtime {
     pub connections: crate::connections::Connections,
     pub history: usize,
     pub status: Option<String>,
+}
+
+fn isolate_codex(args: &mut Vec<String>) {
+    if !args.iter().take_while(|s| *s != "--").any(|arg| {
+        matches!(arg.as_str(), "--no-daemon" | "--remote") || arg.starts_with("--remote=")
+    }) {
+        args.insert(0, "--no-daemon".into());
+    }
 }
 
 impl Runtime {
@@ -202,13 +211,8 @@ impl Runtime {
             self.connections.apply(tool, env)?;
         }
         // 共享服务会沿用首个进程的 Hook 通道，导致后开的标签串会话或回调过期。
-        if tool == Tool::Codex
-            && self.agent_key.is_some()
-            && !args.iter().take_while(|s| *s != "--").any(|arg| {
-                matches!(arg.as_str(), "--no-daemon" | "--remote") || arg.starts_with("--remote=")
-            })
-        {
-            args.insert(0, "--no-daemon".into());
+        if tool == Tool::Codex && self.agent_key.is_some() {
+            isolate_codex(args);
         }
         // Codex 的全屏界面自行消费滚轮，宿主没有可寻址的回滚行。
         // 只调整本次直启的 argv，不改 CLI Home、项目参数或用户输入。
@@ -261,6 +265,16 @@ impl Session {
     ) -> Result<(Self, async_channel::Receiver<()>)> {
         let place = Self::wsl_place(path, tool, &runtime)?;
         let mut args = options::parse_args(args, runtime.lang).map_err(anyhow::Error::msg)?;
+        let mut provider = provider;
+        if tool == Tool::Codex
+            && place.is_none()
+            && let Some(plan) = provider.as_mut()
+            && plan.managed_codex()
+        {
+            plan.project_resume(&args, path, env, runtime.home.as_deref())?;
+            // 即使关闭 Hook，供应商密钥也必须由本次进程的环境提供。
+            isolate_codex(&mut args);
+        }
         let mut env = options::parse_env(env, runtime.lang).map_err(anyhow::Error::msg)?;
         // 先取出，免得经 WSLENV 覆盖 Linux PATH，或被 macOS 的程序搜索路径替换。
         let project_path = options::take_path(&mut env);
@@ -280,8 +294,16 @@ impl Session {
         // credentials or publishing a profile for a CLI that isn't installed.
         #[cfg(target_os = "macos")]
         let resolved = shell::resolve_program(path, tool, &mut env)?;
-        let mut plan = provider
-            .map(|p| p.prepare(tool, &args, &mut env))
+        let (mut plan, relay) = provider
+            .map(|p| {
+                p.prepare_for_pty(
+                    tool,
+                    &mut args,
+                    &mut env,
+                    place.is_none(),
+                    &runtime.connections,
+                )
+            })
             .transpose()?
             .unwrap_or_default();
         if let Some(place) = &place {
@@ -291,6 +313,9 @@ impl Session {
             plan.materialize_wsl(home.as_deref(), place, runtime.lang)?;
         } else {
             runtime.configure(tool, &mut args, &mut env, None)?;
+            if relay.is_some() {
+                crate::provider::relay::bypass_loopback(&mut env);
+            }
             plan.materialize(runtime.home.as_deref(), path, runtime.lang)?;
         }
         if tool == Tool::Claude
@@ -374,11 +399,12 @@ impl Session {
                 crate::model::cli_home::config_dir(tool, runtime.home.as_deref())
                     .map(|dir| dir.join(format!("{name}.config.toml")))
             });
-        let (mut session, notices) = Self::start_with_snapshot(
+        let (mut session, notices) = Self::start_with_resources(
             path,
             program,
             env,
             plan.snapshot,
+            relay,
             runtime.history,
             place.as_ref().is_some_and(|p| p.distro.is_some()),
         )?;
@@ -429,8 +455,20 @@ impl Session {
     fn start_with_snapshot(
         path: &Path,
         program: tty::Shell,
+        env: HashMap<String, String>,
+        snapshot: Option<tempfile::NamedTempFile>,
+        history: usize,
+        inside_wsl: bool,
+    ) -> Result<(Self, async_channel::Receiver<()>)> {
+        Self::start_with_resources(path, program, env, snapshot, None, history, inside_wsl)
+    }
+
+    fn start_with_resources(
+        path: &Path,
+        program: tty::Shell,
         mut env: HashMap<String, String>,
         snapshot: Option<tempfile::NamedTempFile>,
+        relay: Option<crate::provider::relay::Lease>,
         history: usize,
         inside_wsl: bool,
     ) -> Result<(Self, async_channel::Receiver<()>)> {
@@ -464,8 +502,13 @@ impl Session {
         }
         let pty = result?;
         #[cfg(windows)]
+        let root = pty.child_watcher().pid().map(std::num::NonZeroU32::get);
+        #[cfg(not(windows))]
+        let root = Some(pty.child().id());
+        #[cfg(windows)]
         let pty = windows_pty::WindowsPty::new(pty);
-        let (session, notices) = Self::grid(path, history);
+        let (mut session, notices) = Self::grid(path, history);
+        session.root = root;
         let listener = Bridge(session.signals.clone());
         let event_loop = EventLoop::new(
             session.term.clone(),
@@ -483,6 +526,7 @@ impl Session {
         // 不能在 GPUI 线程等待 ConPTY 关闭。
         std::thread::spawn(move || {
             let _ = reader.join();
+            drop(relay);
             drop(snapshot);
             end.exited.store(true, Ordering::Release);
             end.wake();
@@ -520,6 +564,7 @@ impl Session {
                 codex_profile: None,
                 wsl: None,
                 started: std::time::Instant::now(),
+                root: None,
                 cwd: path.to_owned(),
                 term,
                 signals,
@@ -609,6 +654,22 @@ impl Session {
         }
     }
 
+    /// 当前屏幕的文字与光标所在行，不受用户翻看回滚影响。
+    pub(crate) fn screen(&self) -> (Vec<String>, usize) {
+        let term = self.term.lock();
+        screen_text(&term)
+    }
+
+    /// 屏幕与近期回滚中以 CLI 提示符开头的行，新的在前。正在输入的那一行不算。
+    pub(crate) fn marked_lines(&self, marks: &[char], limit: usize) -> Vec<String> {
+        marked_lines(&self.term.lock(), marks, limit)
+    }
+
+    /// 本机 PTY 里最先启动的进程。CLI 退出后它可能仍是可输入的 Shell。
+    pub(crate) fn root_process(&self) -> Option<u32> {
+        self.root
+    }
+
     pub(crate) fn text(&self) -> String {
         let term = self.term.lock();
         term.bounds_to_string(
@@ -616,6 +677,60 @@ impl Session {
             Point::new(term.bottommost_line(), term.last_column()),
         )
     }
+}
+
+fn row_text<T: EventListener>(term: &Term<T>, row: Line) -> String {
+    use alacritty_terminal::term::cell::Flags;
+    let cells = &term.grid()[row];
+    let mut line = String::new();
+    for col in 0..term.columns() {
+        let cell = &cells[Column(col)];
+        if cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            continue;
+        }
+        line.push(if cell.c.is_control() { ' ' } else { cell.c });
+        line.extend(cell.zerowidth().into_iter().flatten());
+    }
+    line.truncate(line.trim_end().len());
+    line
+}
+
+fn screen_text<T: EventListener>(term: &Term<T>) -> (Vec<String>, usize) {
+    let rows = (0..term.screen_lines())
+        .map(|row| row_text(term, Line(row as i32)))
+        .collect();
+    let cursor = usize::try_from(term.grid().cursor.point.line.0).unwrap_or_default();
+    (rows, cursor)
+}
+
+/// 往回最多看这么多行。
+const MARKED_HISTORY: i32 = 3000;
+
+fn marked_lines<T: EventListener>(term: &Term<T>, marks: &[char], limit: usize) -> Vec<String> {
+    let grid = term.grid();
+    let cursor = grid.cursor.point.line.0;
+    let top = term.topmost_line().0.max(cursor - MARKED_HISTORY);
+    (top..cursor)
+        .rev()
+        .filter(|row| {
+            // 先看行首几格，绝大多数行不必取出文字。
+            let cells = &grid[Line(*row)];
+            (0..term.columns().min(4))
+                .map(|col| cells[Column(col)].c)
+                .find(|c| *c != ' ')
+                .is_some_and(|c| marks.contains(&c))
+        })
+        .filter_map(|row| {
+            let line = row_text(term, Line(row));
+            let text = line.trim_start().trim_start_matches(marks);
+            let words = text.strip_prefix([' ', '\u{a0}'])?.trim();
+            (!words.is_empty()).then(|| words.to_owned())
+        })
+        .take(limit)
+        .collect()
 }
 
 // 用网格原生搜索保留软换行和宽字符的坐标。只在用户提交时查找，不在每帧扫描历史。
@@ -849,6 +964,37 @@ mod tests {
         assert_eq!(term.grid().display_offset(), 2);
         assert!(!find_in_grid(&mut term, ".*", false, false));
         assert!(term.selection.is_none());
+    }
+
+    #[test]
+    fn screen_text_ignores_scrollback_and_wide_cell_tails() {
+        let size = Size {
+            rows: 3,
+            ..Size::INITIAL
+        };
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, "1\r\n2\r\n中a  \r\n❯ 好".as_bytes());
+        let expected = (vec!["2".to_owned(), "中a".into(), "❯ 好".into()], 2);
+        assert_eq!(screen_text(&term), expected);
+        term.scroll_display(Scroll::Top);
+        assert_eq!(screen_text(&term), expected);
+    }
+
+    #[test]
+    fn marked_lines_reach_into_scrollback_but_skip_the_input_line() {
+        let size = Size {
+            rows: 3,
+            ..Size::INITIAL
+        };
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(
+            &mut term,
+            "› 第一句\r\n• 回复\r\n›紧挨着\r\n  › 第二句\r\n• 回复\r\n› 还没发".as_bytes(),
+        );
+        assert_eq!(marked_lines(&term, &['›'], 8), ["第二句", "第一句"]);
+        assert_eq!(marked_lines(&term, &['›'], 1), ["第二句"]);
     }
 
     #[test]

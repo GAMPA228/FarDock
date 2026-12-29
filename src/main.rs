@@ -3,6 +3,7 @@
 mod artwork;
 mod backup;
 mod connections;
+mod conversation;
 mod dock;
 mod editor;
 mod files;
@@ -22,6 +23,7 @@ mod pricing;
 mod projects;
 mod provider;
 mod providers;
+mod quota;
 mod session_history;
 mod settings;
 mod sqlite;

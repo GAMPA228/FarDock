@@ -147,10 +147,7 @@ impl Destination {
     fn new(tool: Tool, image_only: bool) -> Result<Self, Issue> {
         let prefix = match (image_only, tool) {
             (true, Tool::Gemini | Tool::OpenCode | Tool::Kimi | Tool::Pi | Tool::Qwen) => "@",
-            (
-                true,
-                Tool::Agy | Tool::Grok | Tool::DeepSeek | Tool::Copilot | Tool::Cline | Tool::ZCode,
-            ) => {
+            (true, Tool::Grok | Tool::DeepSeek | Tool::Copilot | Tool::Cline | Tool::ZCode) => {
                 return Err(Issue::UnsupportedTool);
             }
             _ => "",
@@ -160,6 +157,9 @@ impl Destination {
             tool
         } else if cfg!(target_os = "macos") {
             Tool::Sh
+        } else if image_only && tool == Tool::Agy {
+            // agy 1.4.9 起把粘贴的图片路径转为附件；不认 @ 前缀和 PowerShell 的 '' 转义。
+            Tool::Cmd
         } else {
             Tool::PowerShell
         };
@@ -258,6 +258,58 @@ impl Workspace {
         }
     }
 
+    /// 对话视图里图片和文件先作为引用留在输入框，发送时才交给 CLI。
+    fn paste_to_chat(&mut self, id: u64, content: Content, cx: &mut Context<Self>) {
+        if let Content::Paths(paths) = &content {
+            let added = paths
+                .iter()
+                .filter(|path| self.chat_attach(id, path, false))
+                .count();
+            if added < paths.len() {
+                self.show(Issue::Path.message(self.lang()), cx);
+            }
+            cx.notify();
+            return;
+        }
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        tab.paste.busy = true;
+        let work = cx.background_spawn(async move {
+            // 只用来取得落盘后的路径，引用写法由输入框决定。
+            images::convert(
+                content,
+                &Destination {
+                    prefix: "",
+                    shell: Tool::Codex,
+                    place: None,
+                },
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |ui, cx| {
+                let Some(tab) = ui.tabs.iter_mut().find(|tab| tab.id == id) else {
+                    return;
+                };
+                tab.paste.busy = false;
+                match result {
+                    Ok(mut batch) => {
+                        let paths: Vec<_> = batch.paths.iter().map(|p| p.to_path_buf()).collect();
+                        // 图片由 CLI 稍后读取，标签关闭时才清理。
+                        tab.paste.attachments.append(&mut batch.paths);
+                        if !paths.iter().all(|path| ui.chat_attach(id, path, true)) {
+                            ui.show(Issue::Path.message(ui.lang()), cx);
+                        }
+                    }
+                    Err(issue) => ui.show(issue.message(ui.lang()), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn paste_item(
         &mut self,
         item: ClipboardItem,
@@ -292,6 +344,10 @@ impl Workspace {
         };
         if let Content::Text(text) = content {
             self.paste_text(text, cx);
+            return;
+        }
+        if self.chat_shown(id) {
+            self.paste_to_chat(id, content, cx);
             return;
         }
         if tab.is_plugin() {

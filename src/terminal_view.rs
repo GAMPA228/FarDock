@@ -1,10 +1,13 @@
 //! 预览和背景随终端标签独立存在，关闭预览后不保留对话副本。
 mod answers;
 mod background;
+mod markdown;
 use crate::{model::Tool, style::*, workspace::Workspace};
 use answers::Panel;
 pub(crate) use background::Backdrop;
-use gpui::{Context, Div, DragMoveEvent, Render, Window, div, prelude::*, px, relative, rgb};
+use gpui::{
+    Context, Div, DragMoveEvent, ExternalPaths, Render, Window, div, prelude::*, px, relative, rgb,
+};
 
 const EYE: &str = "Eye";
 const HIDE: &str = "EyeOff";
@@ -13,6 +16,7 @@ const HIDE: &str = "EyeOff";
 pub(crate) struct Preview {
     hidden: bool,
     panel: Option<Panel>,
+    reply_selection: Option<(crate::subagents::Source, String)>,
     animating: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
@@ -44,6 +48,13 @@ impl Workspace {
         let Some(tab) = self.tab(id) else {
             return div();
         };
+        if self.chat_shown(id) {
+            return div().size_full().child(self.chat_view(
+                id,
+                self.prefs.appearance.theme(self.prefs.light),
+                cx,
+            ));
+        }
         let source = self.preview_source(id);
         let panel = tab
             .preview
@@ -92,12 +103,29 @@ impl Workspace {
                     .drag_over::<crate::files::FileDrag>(move |s, _, _, _| {
                         s.bg(rgb(p.active)).opacity(0.86)
                     })
+                    .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(rgb(p.active)).opacity(0.86))
                     .on_drop(
                         cx.listener(move |ui, drag: &crate::files::FileDrag, window, cx| {
                             cx.stop_propagation();
                             ui.drop_terminal_files(id, drag, window, cx);
                         }),
                     )
+                    .on_drop(cx.listener(move |ui, paths: &ExternalPaths, window, cx| {
+                        cx.stop_propagation();
+                        ui.drop_terminal_paths(id, paths.paths(), window, cx);
+                    }))
+                    .when(self.chat_offered(id), |el| {
+                        // 让出右侧滚动条与预览按钮。
+                        el.child(
+                            self.chat_switch(id, p, cx)
+                                .absolute()
+                                .top(px(5.))
+                                .right(px(crate::surface::scrollbar::WIDTH + 39.))
+                                .shadow_sm()
+                                .bg(rgb(p.raised))
+                                .occlude(),
+                        )
+                    })
                     .when(Tool::CLIS.contains(&tab.tool) || source.is_some(), |el| {
                         el.child(
                             p.icon_button(
@@ -148,7 +176,10 @@ impl Workspace {
                             let width = f32::from(event.bounds.size.width).max(1.);
                             panel.ratio =
                                 (f32::from(event.bounds.right() - event.event.position.x) / width)
-                                    .clamp(0.24, 0.76);
+                                    .clamp(
+                                        crate::terminal_view::answers::PANEL_MIN,
+                                        crate::terminal_view::answers::PANEL_MAX,
+                                    );
                             cx.notify();
                         }
                     },

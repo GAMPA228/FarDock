@@ -9,6 +9,7 @@ mod legacy;
 mod local_plugins;
 pub(crate) mod native;
 mod palettes;
+mod quota_bar;
 mod sidebar;
 use sidebar::CompositionFocus;
 pub(crate) use sidebar::SideView;
@@ -17,6 +18,7 @@ pub(crate) mod statusline;
 pub(crate) use palettes::{mix, ratio as contrast_ratio};
 mod shortcuts;
 pub(crate) mod terminal;
+mod themes;
 use crate::{
     editor::tool_icon,
     model::Tool,
@@ -103,6 +105,7 @@ impl Theme {
 pub enum Section {
     #[default]
     General,
+    Themes,
     Terminal,
     Shortcuts,
     Templates,
@@ -123,6 +126,9 @@ pub enum Section {
 impl Workspace {
     pub(crate) fn prepare_settings(&mut self, width: f32, cx: &mut Context<Self>) {
         let active = (self.page == Page::Settings).then_some(self.section);
+        if active == Some(Section::Providers) {
+            self.prepare_common(width - NAVIGATION_WIDTH);
+        }
         self.preferences.gutter = page_gutter(width);
         if active != self.preferences.active_section {
             if self.preferences.active_section == Some(Section::Plugins) {
@@ -173,6 +179,7 @@ impl Workspace {
 
     pub(crate) fn refresh_settings_section(&mut self, cx: &mut Context<Self>) {
         match self.section {
+            Section::Providers => self.scan_global(cx),
             Section::Sessions => {
                 self.prefs.session_sources.adopt_defaults();
                 self.reset_naming_panel();
@@ -194,6 +201,7 @@ impl Workspace {
     fn section_name(&self, section: Section) -> &'static str {
         match section {
             Section::General => self.t("通用", "General"),
+            Section::Themes => self.t("主题商店", "Themes"),
             Section::Terminal => self.t("终端", "Terminal"),
             Section::Shortcuts => self.t("快捷键", "Keyboard shortcuts"),
             Section::Templates => self.t("命令模板", "Command templates"),
@@ -311,6 +319,7 @@ impl Workspace {
                     .gap(px(2.))
                     .child(group(self.t("基础偏好", "Preferences")).mt(px(2.)))
                     .child(item(Section::General, symbols::GENERAL))
+                    .child(item(Section::Themes, symbols::PALETTE))
                     .child(item(Section::Terminal, symbols::TERMINAL))
                     .child(item(Section::Shortcuts, symbols::KEYS))
                     .child(item(Section::Templates, symbols::TEMPLATE))
@@ -536,7 +545,8 @@ impl Workspace {
             .flex_1();
         let area = width - px(NAVIGATION_WIDTH);
         let (description, body) = match self.section {
-            Section::General => return self.general_settings(p, area, cx),
+            Section::General => return self.general_settings(p, cx),
+            Section::Themes => return self.theme_store(p, area.into(), cx),
             Section::Plugins => return self.plugin_settings(p, area.into(), cx),
             Section::Terminal => return self.terminal_settings(p, area.into(), cx),
             Section::Shortcuts => return self.shortcuts_page(p, cx),
@@ -563,7 +573,7 @@ impl Workspace {
             Section::Hooks | Section::InfoBar | Section::Statusline | Section::Developer => {
                 self.integration_body(body, area.into(), p, cx)
             }
-            Section::Providers => return self.provider_catalog(p, area.into(), cx),
+            Section::Providers => return self.provider_catalog(p, area.into(), height.into(), cx),
             Section::Templates => return self.templates_page(p, area, cx),
         };
         col()
