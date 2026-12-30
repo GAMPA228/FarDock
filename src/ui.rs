@@ -732,21 +732,27 @@ impl Render for Workspace {
                 }
                 ui.resize_dock(e, cx);
                 ui.resize_sessions(e, cx);
+                ui.resize_chat_width(e, cx);
+                ui.chat_selection_move(e, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|ui, _, _, cx| {
+                cx.listener(|ui, e: &gpui::MouseUpEvent, _, cx| {
                     ui.slider_end(cx);
                     ui.finish_resize(cx);
                     ui.finish_sessions_resize(cx);
+                    ui.finish_chat_width_resize(cx);
+                    ui.finish_chat_selection(e, cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|ui, _, _, cx| {
+                cx.listener(|ui, e: &gpui::MouseUpEvent, _, cx| {
                     ui.slider_end(cx);
                     ui.finish_resize(cx);
                     ui.finish_sessions_resize(cx);
+                    ui.finish_chat_width_resize(cx);
+                    ui.finish_chat_selection(e, cx);
                 }),
             )
             .on_key_down(cx.listener(Self::key_down))
@@ -777,6 +783,7 @@ impl Render for Workspace {
         } else {
             self.file_creation_dialog(p, cx)
                 .or_else(|| self.provider_details(p, cx))
+                .or_else(|| self.template_modal(p.settings_surface(), cx))
         };
         let viewport = f32::from(window.viewport_size().width);
         self.prepare_settings(viewport, cx);
@@ -912,7 +919,7 @@ impl Render for Workspace {
                 )
             })
             .when(
-                self.git.log_open() && self.page == Page::Desk && !layout.panel_hidden,
+                self.git.log_open() && self.page == Page::Desk && !self.effective_panel_hidden(),
                 |el| {
                     el.child(self.log_view(
                         self.frame_theme(),
@@ -959,6 +966,7 @@ impl Render for Workspace {
             });
         root.child(content)
             .children(self.picture_view(window.viewport_size(), cx))
+            .children(self.mermaid_zoom_view(p, window.viewport_size(), cx))
             .children(self.plugin_popup(p, window.viewport_size(), cx))
     }
 }
