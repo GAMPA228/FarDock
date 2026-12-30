@@ -1,3 +1,4 @@
+use super::adapters;
 use super::*;
 use crate::{editor::tool_icon, style::*};
 use gpui::{
@@ -256,23 +257,16 @@ impl Workspace {
                     p.sub,
                 ))
             })
-            .when(
-                s.partial
-                    || s.index
-                        .stats
-                        .iter()
-                        .any(|i| i.unavailable || i.skipped > 0 || i.limited),
-                |el| {
-                    el.child(text(
-                        self.t(
-                            "部分记录不可用或读取受限",
-                            "Some records are unavailable or limited",
-                        ),
-                        11.,
-                        p.accent,
-                    ))
-                },
-            )
+            .when(s.index.stats.iter().any(|i| i.unavailable), |el| {
+                el.child(text(
+                    self.t(
+                        "部分记录不可用或读取受限",
+                        "Some records are unavailable or limited",
+                    ),
+                    11.,
+                    p.accent,
+                ))
+            })
             .child(
                 div()
                     .relative()
@@ -488,13 +482,18 @@ impl Workspace {
         let heading = row()
             .gap(px(6.))
             .w_full()
-            .when(s.batch && e.adapter.is_none(), |r| {
-                r.child(icon(
-                    if checked { CHECK } else { GRID },
-                    14.,
-                    if checked { p.accent } else { p.muted },
-                ))
-            })
+            .when(
+                s.batch
+                    && e.adapter
+                        .is_none_or(|kind| kind == super::adapters::Kind::Antigravity),
+                |r| {
+                    r.child(icon(
+                        if checked { CHECK } else { GRID },
+                        14.,
+                        if checked { p.accent } else { p.muted },
+                    ))
+                },
+            )
             .when(e.agent_count > 0, |r| {
                 r.child(
                     p.icon_button(("expand-agents", id), if expanded { DOWN } else { CHEVRON })
@@ -524,7 +523,23 @@ impl Workspace {
                     .id(("session-title", id))
                     .tooltip(p.tip(title)),
             )
-            .when(favorite, |r| r.child(icon(FAVORITE, 12., p.accent)))
+            .child(
+                p.button(("favorite-session", id), "")
+                    .size(px(28.))
+                    .child(icon(
+                        if favorite { "StarFilled" } else { FAVORITE },
+                        14.,
+                        if favorite { 0xffc041 } else { p.muted },
+                    ))
+                    .tooltip(p.tip(self.t(
+                        if favorite { "取消收藏" } else { "收藏" },
+                        if favorite { "Unfavorite" } else { "Favorite" },
+                    )))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        cx.stop_propagation();
+                        ui.favorite_session(id, cx);
+                    })),
+            )
             .when(e.agent_count > 0, |r| {
                 r.child(p.badge(format!(
                     "{} {}",
@@ -533,7 +548,10 @@ impl Workspace {
                 )))
             })
             .when(
-                super::ARCHIVE_AVAILABLE && !s.batch && e.adapter.is_none(),
+                super::ARCHIVE_AVAILABLE
+                    && !s.batch
+                    && e.adapter
+                        .is_none_or(|kind| kind == adapters::Kind::Antigravity),
                 |r| {
                     r.child(
                         p.icon_button(("archive", id), CROSS)

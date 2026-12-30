@@ -928,6 +928,7 @@ impl Render for Workspace {
             })
             .children(self.resume_dialog(p, cx))
             .children(self.market_source_dialog(p, cx))
+            .children(self.local_plugin_preview(p, cx))
             .children(self.tab_hover_card(cx))
             .children(self.app_memory_card(cx))
             .when_some(self.commands.as_ref(), |el, commands| {
@@ -957,6 +958,7 @@ impl Render for Workspace {
                 }
             });
         root.child(content)
+            .children(self.picture_view(window.viewport_size(), cx))
             .children(self.plugin_popup(p, window.viewport_size(), cx))
     }
 }

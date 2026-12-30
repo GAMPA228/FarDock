@@ -239,6 +239,7 @@ pub struct Workspace {
     pub storage_error: Option<String>,
     pub preedit: String,
     pub(crate) commands: Option<crate::input::Commands>,
+    pub(crate) viewing: Option<crate::conversation::Viewing>,
     pub(crate) held_enter: Option<crate::input::HeldEnter>,
     pub find: Option<crate::find::Find>,
     pub cursor: Option<Bounds<Pixels>>,
@@ -338,6 +339,7 @@ impl Workspace {
         #[cfg(windows)]
         crate::platform::conpty::configure(prefs.appearance.terminal.bundled_conpty);
         prefs.session_sources.adopt_defaults();
+        let adopted = model::data_dir().is_ok_and(|dir| prefs.appearance.adopt_conversation(&dir));
         let mut ui = Self {
             plugins: Default::default(),
             market: Default::default(),
@@ -387,6 +389,7 @@ impl Workspace {
             cursor: None,
             preedit: String::new(),
             commands: None,
+            viewing: None,
             held_enter: None,
             find: None,
             selecting: None,
@@ -409,13 +412,27 @@ impl Workspace {
         let _ = explorer_dir;
         ui.sync_external_hooks(cx);
         ui.preferences.hook_window = Some(window.window_handle());
-        #[cfg(target_os = "macos")]
-        crate::platform::notifications::attach(window.window_handle(), cx);
+        let notification_window = window.window_handle();
+        let notification_workspace = cx.entity();
+        cx.on_system_notification_response(move |response, cx| {
+            let Some(tab) = crate::settings::notification_tab(&response.tag) else {
+                return;
+            };
+            let _ = notification_window.update(cx, |_, window, cx| {
+                let _ = notification_workspace.update(cx, |ui, cx| {
+                    ui.activate_tab(tab, window, cx);
+                });
+            });
+        });
         ui.refresh_hook_status(cx);
         ui.observe_project_files(window, cx);
         ui.start_stats(window, cx);
         ui.start_daily_usage(window, cx);
         ui.start_quota(window, cx);
+        // 旧的对话模式插件随后就会移除，先存下从它带过来的设置。
+        if adopted {
+            ui.save();
+        }
         // Restore only declared actions, never start an executable on launch.
         ui.plugin_action(crate::plugins::Action::Refresh, cx);
         ui.start_linked_estimates(window, cx);

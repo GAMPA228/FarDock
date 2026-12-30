@@ -1,15 +1,13 @@
 //! 输入框右下角的模型与思考强度：模型点开是清单，强度点开是可以拖的滑杆。
 //! 滑杆是一排小方块，拖到哪里亮到哪里，松手就换；点一下、用方向键停在某一档也一样。
 //! 做法与 Red Code 的 `effort.rs`、Tap Code 的选项面板相同。
-use super::{
-    View, catalog,
-    catalog::Model,
-    pet::accent,
-    record::model_label,
-    screen::{Engine, Menu},
-};
+use super::{View, pet::accent};
 use crate::{
-    model::{Language, Tool},
+    cli::{
+        models::{self, Model, ladder, model_label},
+        screen::{Engine, Menu},
+    },
+    model::Language,
     settings::mix,
     style::*,
     workspace::Workspace,
@@ -81,7 +79,7 @@ impl Dial {
         if self.switched.as_ref().is_some_and(|switched| {
             let model = switched.model.as_deref();
             let wanted = switched.effort.as_deref();
-            model.is_none_or(|model| catalog::same(model, &shown.model))
+            model.is_none_or(|model| models::same(model, &shown.model))
                 && wanted.is_none_or(|wanted| wanted.eq_ignore_ascii_case(effort))
         }) {
             self.switched = None;
@@ -205,55 +203,76 @@ impl Workspace {
             })
         });
         let shown = view.screen.engine.clone();
-        let claude = self.chat_tool(id) == "Claude";
-        let mut engine = if claude {
-            logged.or(shown)
-        } else {
+        let live = self.chat_cli(id)?.live();
+        let mut engine = if live {
             shown.or(logged)
+        } else {
+            let level = shown.as_ref().and_then(|shown| shown.effort.clone());
+            logged
+                .map(|logged| Engine {
+                    effort: logged.effort.or(level),
+                    ..logged
+                })
+                .or(shown)
         }?;
-        let replied = view.snapshot.as_ref().and_then(|s| s.replied_at());
-        if let Some(switched) = &view.dial.switched
-            && if claude {
-                replied.is_none_or(|at| at < switched.at)
+        if let Some(switched) = &view.dial.switched {
+            let snapshot = view.snapshot.as_ref();
+            // 换过之后新的一轮已有回复，或 CLI 自己说了换成什么，都比刚选的那个准。
+            // 工作途中换的，这一轮剩下的回复仍写着原来的，不算。
+            let settled = if live {
+                super::now() - switched.at >= i64::from(SETTLE)
             } else {
-                super::now() - switched.at < i64::from(SETTLE)
-            }
-        {
-            if let Some(model) = &switched.model {
+                snapshot.is_some_and(|s| s.answered_since(switched.at))
+            };
+            let told = snapshot.map(|s| s.set).unwrap_or_default();
+            let ours = |told: Option<i64>| !settled && told.is_none_or(|at| at < switched.at);
+            if let Some(model) = switched.model.as_ref().filter(|_| ours(told.model)) {
                 engine.model.clone_from(model);
             }
-            if switched.effort.is_some() {
+            if switched.effort.is_some() && ours(told.effort) {
                 engine.effort.clone_from(&switched.effort);
             }
         }
         Some(engine)
     }
 
+    /// 模型与小写的强度，读不到的为空。刚选的强度即使不知道模型也算数。
+    fn chat_using(&self, id: u64, view: &View) -> (Option<Engine>, Option<String>) {
+        let engine = self.chat_engine(id, view);
+        let chosen = view.dial.switched.as_ref();
+        let effort = match &engine {
+            Some(engine) => engine.effort.as_ref(),
+            None => chosen.and_then(|switched| switched.effort.as_ref()),
+        };
+        let effort = effort.map(|s| s.to_ascii_lowercase());
+        (engine, effort)
+    }
+
     fn chat_levels_of(&self, id: u64, view: &View) -> Option<Slider> {
-        let tool = self.tab(id)?.tool;
-        let engine = self.chat_engine(id, view)?;
-        let now = engine.effort.as_deref().map(str::to_ascii_lowercase);
-        let model = catalog::current(&view.dial.models, &engine.model);
-        let levels = catalog::efforts(tool, model, now.as_deref());
+        let basic = self.chat_cli(id)?.levels();
+        let (engine, now) = self.chat_using(id, view);
+        let model = engine.and_then(|e| models::current(&view.dial.models, &e.model));
+        let levels = models::efforts(basic, model, now.as_deref());
         let place = |level: &str| levels.iter().position(|l| l == level);
         let at = now.as_deref().and_then(place);
         let draft = view.dial.draft.as_deref().and_then(place);
-        let off = now.filter(|_| at.is_none() && draft.is_none());
+        let unknown = || self.t("当前强度未知", "Unknown").to_owned();
+        let off = (at.is_none() && draft.is_none())
+            .then(|| now.map_or_else(unknown, |level| models::title(&level)));
         Some(Slider {
             at: draft.or(at).unwrap_or(levels.len() / 2),
             now: at,
-            off: off.map(|level| catalog::title(&level)),
+            off,
             levels,
         })
     }
 
     /// 点开模型或强度。Antigravity 的模型与强度在它自己的面板里一起选。
     fn chat_dial(&mut self, id: u64, panel: Panel, cx: &mut Context<Self>) {
-        let Some(tab) = self.tab(id) else { return };
-        let tool = tab.tool;
-        let root = self.agent_root(id, tool);
-        let chinese = self.lang() == Language::Chinese;
-        if tool == Tool::Agy {
+        let Some(cli) = self.chat_cli(id) else { return };
+        let root = self.agent_root(id, cli.tool());
+        let aliases = cli.aliases(self.lang() == Language::Chinese);
+        if cli.panel() {
             self.chat_model(id, cx);
             return;
         }
@@ -268,8 +287,8 @@ impl Workspace {
         view.adding = false;
         view.dial.draft = None;
         view.dial.glide.set(None);
-        if tool == Tool::Claude {
-            view.dial.models = catalog::claude(chinese).into();
+        if let Some(aliases) = aliases {
+            view.dial.models = aliases.into();
             view.dial.open = Some(panel);
             cx.notify();
             return;
@@ -279,7 +298,7 @@ impl Workspace {
         }
         cx.notify();
         let load = cx.background_spawn(async move {
-            root.and_then(|root| Some(catalog::codex(root.parent()?)))
+            root.and_then(|root| Some(cli.models(root.parent()?)))
                 .unwrap_or_default()
         });
         cx.spawn(async move |this, cx| {
@@ -312,12 +331,17 @@ impl Workspace {
         }
     }
 
-    /// 设置命令只在空闲时发。返回是否已交给 CLI。
-    fn chat_setting_command(&mut self, id: u64, text: String, cx: &mut Context<Self>) -> bool {
-        let Some(view) = self.chat(id) else {
+    /// 设置命令要等 CLI 能收时才发。返回是否已交给它。
+    pub(super) fn chat_setting_command(
+        &mut self,
+        id: u64,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (Some(view), Some(cli)) = (self.chat(id), self.chat_cli(id)) else {
             return false;
         };
-        if view.booting || view.working || view.sending {
+        if view.booting || view.sending || (view.working && !cli.switches_midway()) {
             self.show(
                 if view.booting {
                     self.t("等 CLI 准备好后才能切换", "Switch once the CLI is ready")
@@ -340,7 +364,8 @@ impl Workspace {
         let Some(model) = view.dial.models.get(index).cloned() else {
             return;
         };
-        if self.chat_setting_command(id, format!("/model {}", model.id), cx) {
+        let Some(cli) = self.chat_cli(id) else { return };
+        if self.chat_setting_command(id, cli.switch_model(&model.id), cx) {
             self.chat_switched(id, Some(model.name), None, cx);
         }
         cx.notify();
@@ -354,15 +379,15 @@ impl Workspace {
         effort: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let claude = self.chat_tool(id) == "Claude";
+        let live = self.chat_cli(id).is_some_and(|cli| cli.live());
         let Some(view) = self.chat_mut(id) else {
             return;
         };
         view.dial.close();
         let before = view.dial.switched.take();
         let (old_model, old_effort) = before.map_or((None, None), |s| (s.model, s.effort));
-        // Codex 换模型时可能一起换强度，以它显示的为准。
-        let old_effort = old_effort.filter(|_| claude);
+        // 换模型时可能一起换强度，状态行会写明的以它为准。
+        let old_effort = old_effort.filter(|_| !live);
         view.dial.switched = Some(Switched {
             model: model.or(old_model),
             effort: effort.or(old_effort),
@@ -417,12 +442,8 @@ impl Workspace {
     }
 
     fn chat_use_effort(&mut self, id: u64, level: String, cx: &mut Context<Self>) {
-        let claude = self.chat_tool(id) == "Claude";
-        let command = if claude {
-            format!("/effort {level}")
-        } else {
-            format!("/model --reasoning={level}")
-        };
+        let Some(cli) = self.chat_cli(id) else { return };
+        let command = cli.switch_effort(&level);
         if self.chat_setting_command(id, command, cx) {
             self.chat_switched(id, None, Some(level), cx);
         } else if let Some(view) = self.chat_mut(id) {
@@ -477,7 +498,12 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let engine = self.chat_engine(id, view)?;
+        let (engine, effort) = self.chat_using(id, view);
+        // 画面与记录里都读不到时照样能切换；CLI 的菜单占着画面时先不显示。
+        if engine.is_none() && (view.booting || view.screen.menu.is_some()) {
+            return None;
+        }
+        let panel = self.chat_cli(id)?.panel();
         let open = view.dial.open;
         let chip = |key: &'static str, panel: Panel| {
             row()
@@ -485,7 +511,7 @@ impl Workspace {
                 .h(px(26.))
                 .min_w_0()
                 .gap(px(4.))
-                .px(px(9.))
+                .px(px(7.))
                 .rounded_full()
                 .cursor_pointer()
                 .when(open == Some(panel), |el| el.bg(rgb(p.hover)))
@@ -497,26 +523,30 @@ impl Workspace {
                     ui.chat_dial(id, panel, cx);
                 }))
         };
+        let unnamed = || self.t("模型", "Model").to_owned();
+        let name = engine.map_or_else(unnamed, |engine| engine.model);
         let model = chip("chat-model", Panel::Models)
             .child(
-                text(engine.model, 12., p.text)
+                text(name, 12.5, p.sub)
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::MEDIUM),
             )
             .tooltip(p.tip(self.t("切换模型", "Change model")));
-        let effort = engine.effort.map(|effort| {
-            let name = catalog::title(&effort.to_ascii_lowercase());
+        // 模型与强度在同一个面板里选的，读不到强度就只留一颗。
+        let effort = (effort.is_some() || !panel).then(|| {
+            let unset = || self.t("强度", "Effort").to_owned();
+            let name = effort.map_or_else(unset, |effort| models::title(&effort));
             chip("chat-effort", Panel::Effort)
                 .flex_none()
-                .child(text(name, 12., p.accent))
+                .child(text(name, 11.5, p.muted))
                 .child(icon(
                     if open == Some(Panel::Effort) {
-                        "ChevronDown"
-                    } else {
                         "ChevronUp"
+                    } else {
+                        "ChevronDown"
                     },
-                    11.,
+                    12.,
                     p.muted,
                 ))
                 .tooltip(p.tip(self.t("调整思考强度", "Adjust effort")))
@@ -553,7 +583,7 @@ impl Workspace {
         let shown = self.chat_engine(id, view).map(|engine| engine.model);
         let current = shown
             .as_deref()
-            .and_then(|name| catalog::current(&view.dial.models, name))
+            .and_then(|name| models::current(&view.dial.models, name))
             .map(|model| model.id.clone());
         let line = |key: (&'static str, usize)| {
             row()
@@ -626,13 +656,12 @@ impl Workspace {
             ui.chat_draft(id, levels.get(at), cx);
         };
         let done = move |ui: &mut Self, cx: &mut Context<Self>| ui.chat_switch_effort(id, cx);
-        let engine = self.chat_engine(id, view)?;
-        let now = engine.effort.as_deref().map(str::to_ascii_lowercase);
-        let model = catalog::current(&view.dial.models, &engine.model);
-        let modes = catalog::modes(model, now.as_deref());
+        let (engine, now) = self.chat_using(id, view);
+        let model = engine.and_then(|e| models::current(&view.dial.models, &e.model));
+        let modes = models::modes(model, now.as_deref());
         let modes = modes.into_iter().enumerate().map(|(index, mode)| {
             let on = now.as_deref() == Some(mode.as_str());
-            let (zh, en) = catalog::note(&mode);
+            let (zh, en) = models::note(&mode);
             row()
                 .id(("chat-effort-mode", index))
                 .w_full()
@@ -647,7 +676,7 @@ impl Workspace {
                 .when(on, |el| el.bg(rgb(mix(p.panel, ink, 12))))
                 .cursor_pointer()
                 .when(!on, |el| el.hover(move |s| s.border_color(rgb(p.muted))))
-                .child(text(catalog::title(&mode), 12.5, p.text).flex_none())
+                .child(text(models::title(&mode), 12.5, p.text).flex_none())
                 .child(
                     text(self.t(zh, en), 11.5, p.muted)
                         .flex_1()
@@ -690,10 +719,10 @@ impl Workspace {
         let level = &slider.levels[slider.at];
         let (zh, en) = match slider.off {
             Some(_) => ("", ""),
-            None => catalog::note(level),
+            None => models::note(level),
         };
         let name = slider.off.clone();
-        let name = name.unwrap_or_else(|| catalog::title(level));
+        let name = name.unwrap_or_else(|| models::title(level));
         let small = |label: &'static str| text(label, 11., p.muted);
         col()
             .w_full()
@@ -856,21 +885,6 @@ impl Workspace {
                 .into_any_element(),
         )
     }
-}
-
-/// 菜单里哪几项是强度，由弱到强。
-pub(super) fn ladder(menu: &Menu) -> Option<Vec<(usize, &'static str)>> {
-    let title = menu.title.to_ascii_lowercase();
-    if !title.contains("reasoning") {
-        return None;
-    }
-    let known: Vec<_> = menu
-        .choices
-        .iter()
-        .enumerate()
-        .filter_map(|(index, choice)| Some((index, catalog::level(&choice.label)?)))
-        .collect();
-    (known.len() >= 2).then_some(known)
 }
 
 #[cfg(test)]

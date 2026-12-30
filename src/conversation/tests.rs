@@ -1,6 +1,10 @@
 use super::*;
+use crate::cli::{
+    adapter,
+    log::{Item, Log},
+    screen::Menu,
+};
 use process::Runs;
-use record::{Body, Item, Log};
 use serde_json::{Value, json};
 
 const ID: &str = "12345678-1234-1234-1234-123456789abc";
@@ -17,8 +21,10 @@ fn snapshot(rows: &[Value]) -> Snapshot {
         rows: rows.into(),
         items: log.items.as_slice().into(),
         progress: log.progress,
-        model: None,
-        effort: None,
+        active: log.active,
+        set: log.set,
+        model: log.model.clone(),
+        effort: log.effort.clone(),
         usage: None,
         sent: log.sent,
         limited: false,
@@ -81,6 +87,59 @@ fn only_real_commands_are_typed_instead_of_pasted() {
 }
 
 #[test]
+fn pasted_parts_are_sent_apart_from_what_was_typed() {
+    let mode = TermMode::BRACKETED_PASTE;
+    let claude = cli::adapter(Tool::Claude).unwrap();
+    let codex = cli::adapter(Tool::Codex).unwrap();
+    let log = "! 出错\n一\n二\n三\n四";
+    let text = format!("看这个\n{log}\n然后修好");
+    let from = "看这个\n".len();
+    let paste = from..from + log.len();
+    let sent = pieces(claude, &text, std::slice::from_ref(&paste));
+    let shown: Vec<_> = sent.iter().map(|p| (p.text.as_str(), p.pasted)).collect();
+    assert_eq!(
+        shown,
+        [("看这个\n", false), (log, true), ("\n然后修好", false)]
+    );
+    assert_eq!(sent[1].bytes(claude, mode), encode(log, mode));
+    // 单独一段「!」开头的粘贴，前面补空格，CLI 才不会拿去执行。
+    let alone = pieces(codex, log, std::slice::from_ref(&(0..log.len())));
+    assert_eq!(alone.len(), 1);
+    assert_eq!(alone[0].text, format!(" {log}"));
+    // 贴上来的日志里有图片路径，不会变成附件。
+    let shot = "\"/tmp/a.png\"\n一\n二\n三";
+    assert_eq!(
+        pieces(codex, shot, std::slice::from_ref(&(0..shot.len()))).len(),
+        1
+    );
+
+    // 手写的长文字拆成小段，拼回来一字不差；只有 Claude Code 需要。
+    let essay = format!(
+        "{}\n\n\n{}",
+        "第一点\n第二点\n第三点\n第四点",
+        "字".repeat(900)
+    );
+    let parts = chunks(&essay);
+    assert_eq!(parts.concat(), essay);
+    for part in &parts {
+        assert!(!part.is_empty() && !cli::lengthy(part), "{part}");
+        assert!(part.matches('\n').count() <= 2 && part.chars().count() <= 400);
+    }
+    let typed = |cli: &'static dyn cli::Cli| {
+        let sent = pieces(cli, &essay, &[]);
+        assert_eq!(sent.len(), 1);
+        String::from_utf8(sent[0].bytes(cli, mode)).unwrap()
+    };
+    assert_eq!(typed(claude).matches("\x1b[200~").count(), parts.len());
+    assert_eq!(typed(codex).matches("\x1b[200~").count(), 1);
+    // 命令照旧逐字输入。
+    assert_eq!(
+        pieces(claude, "/clear", &[])[0].bytes(claude, mode),
+        b"/clear"
+    );
+}
+
+#[test]
 fn a_cli_that_has_not_started_yet_is_not_taken_for_one_that_quit() {
     let secs = Duration::from_secs;
     let mut view = View::new();
@@ -101,7 +160,7 @@ fn a_cli_that_has_not_started_yet_is_not_taken_for_one_that_quit() {
 fn the_model_stays_on_screen_while_codex_plays_its_animation() {
     let footer = |model: &str, effort: &str, context| Screen {
         ready: true,
-        engine: Some(screen::Engine {
+        engine: Some(Engine {
             model: model.into(),
             effort: Some(effort.into()),
         }),
@@ -114,7 +173,7 @@ fn the_model_stays_on_screen_while_codex_plays_its_animation() {
     };
     let mut view = View::new();
     let mut read = |mut screen: Screen| {
-        view.keep_footer(&mut screen);
+        view.keep_footer(&mut screen, true);
         let effort = screen.engine.and_then(|engine| engine.effort);
         (effort, screen.context)
     };
@@ -124,7 +183,10 @@ fn the_model_stays_on_screen_while_codex_plays_its_animation() {
     assert_eq!(read(hidden.clone()), high);
     // 菜单占用状态行时不补，免得菜单上方还能点模型。
     let menu = Screen {
-        menu: screen::read(Tool::Codex, &["› 1. A".into(), "  2. B".into()], 0).menu,
+        menu: adapter(Tool::Codex)
+            .unwrap()
+            .screen(&["› 1. A".into(), "  2. B".into()], 0)
+            .menu,
         ..Default::default()
     };
     assert!(menu.menu.is_some());
@@ -132,6 +194,34 @@ fn the_model_stays_on_screen_while_codex_plays_its_animation() {
     let ultra = (Some("ultra".to_owned()), Some(3));
     assert_eq!(read(footer("Astra", "ultra", None)), ultra);
     assert_eq!(read(hidden), ultra);
+}
+
+/// Claude Code 的强度只在刚启动时显示几秒，启动标题也会滚走。
+#[test]
+fn what_claude_said_at_startup_is_remembered() {
+    let mut view = View::new();
+    let mut read = |engine: Option<(&str, Option<&str>)>| {
+        let mut screen = Screen {
+            engine: engine.map(|(model, effort)| Engine {
+                model: model.into(),
+                effort: effort.map(Into::into),
+            }),
+            ..Default::default()
+        };
+        view.keep_footer(&mut screen, false);
+        let engine = screen.engine?;
+        Some((engine.model, engine.effort))
+    };
+    let some = |model: &str, effort: Option<&str>| Some((model.to_owned(), effort.map(Into::into)));
+    assert_eq!(read(None), None);
+    assert_eq!(
+        read(Some(("Astra", Some("high")))),
+        some("Astra", Some("high"))
+    );
+    assert_eq!(read(Some(("Astra", None))), some("Astra", Some("high")));
+    assert_eq!(read(None), some("Astra", Some("high")));
+    // 换了模型，原来的强度不一定还算数。
+    assert_eq!(read(Some(("Haiku 5.5", None))), some("Haiku 5.5", None));
 }
 
 #[test]
@@ -160,7 +250,7 @@ fn busy_needs_fresh_evidence_from_this_run() {
     }
     view.screen.busy = true;
     assert!(view.busy(millis(LATER) + 1, None));
-    view.screen.menu = Some(screen::Menu {
+    view.screen.menu = Some(Menu {
         context: String::new(),
         title: "?".into(),
         choices: Vec::new(),
@@ -181,6 +271,53 @@ fn busy_needs_fresh_evidence_from_this_run() {
     };
     view.alive = false;
     assert!(!view.busy(millis(START), None));
+}
+
+/// 做到一半就关掉的会话：恢复后换模型、换强度会写下几行，不能因此当成还在工作。
+#[test]
+fn a_session_cut_short_is_idle_again_after_resuming() {
+    let resumed = millis("2026-12-28T02:00:00Z");
+    let local = |at: &str, text: &str| {
+        json!({"type":"user","rowSource":"local","timestamp":at,
+            "message":{"role":"user","content":text}})
+    };
+    let now = "2026-12-28T02:00:05Z";
+    let mut rows = vec![
+        prompt(START, "修一下"),
+        json!({"type":"assistant","timestamp":LATER,"message":{"role":"assistant",
+            "stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Bash",
+            "input":{"command":"sleep 60"}}]}}),
+    ];
+    let mut view = View::new();
+    let mut busy = |rows: &[Value]| {
+        view.snapshot = Some(snapshot(rows));
+        view.busy(resumed, None)
+    };
+    assert!(!busy(&rows));
+    rows.push(local(
+        now,
+        "<command-name>/effort</command-name>\n<command-args>high</command-args>",
+    ));
+    rows.push(local(
+        now,
+        "<local-command-stdout>Set effort level to high (saved as your default for new sessions): x</local-command-stdout>",
+    ));
+    assert!(!busy(&rows));
+    // 真的开始新的一轮才算。
+    rows.push(prompt("2026-12-28T02:00:09Z", "继续"));
+    assert!(busy(&rows));
+}
+
+/// 工作途中换的强度从下一轮起算，这一轮剩下的回复不能把它改回去。
+#[test]
+fn only_a_later_turn_can_overrule_a_fresh_choice() {
+    let chosen = millis("2026-12-28T01:00:05Z");
+    let mut rows = vec![prompt(START, "一"), reply(LATER, "好")];
+    assert!(!snapshot(&rows).answered_since(chosen));
+    rows.push(prompt("2026-12-28T01:00:20Z", "二"));
+    assert!(!snapshot(&rows).answered_since(chosen));
+    rows.push(reply("2026-12-28T01:00:25Z", "好"));
+    assert!(snapshot(&rows).answered_since(chosen));
 }
 
 #[test]
@@ -219,7 +356,7 @@ fn new_rows_only_replace_the_changed_tail() {
         at: None,
         body: Body::Prompt {
             text: "二".into(),
-            images: 0,
+            pictures: Vec::new(),
             inserted: false,
         },
     }));
@@ -258,23 +395,4 @@ fn switching_sessions_drops_the_old_content_but_keeps_the_draft() {
     assert!(view.source.is_none() && view.found.is_none() && view.snapshot.is_none());
     assert_eq!(view.left, ["b"]);
     assert!(anew("/clear ") && !anew("/compact") && !anew("clear"));
-}
-
-#[test]
-fn antigravity_gets_each_picture_as_a_paste_of_its_own() {
-    let text = r#"看看 "C:\temp\a 1.png"  "/tmp/b.JPG" 这两张，还有 "src/logo.png""#;
-    let parts = pieces(Tool::Agy, text);
-    assert_eq!(
-        parts,
-        [
-            "看看 ",
-            r#""C:\temp\a 1.png""#,
-            r#""/tmp/b.JPG""#,
-            r#" 这两张，还有 "src/logo.png""#
-        ]
-    );
-    let marks: Vec<_> = parts.iter().map(|piece| picture(piece)).collect();
-    assert_eq!(marks, [false, true, true, false]);
-    assert_eq!(pieces(Tool::Codex, text), [text]);
-    assert_eq!(pieces(Tool::Agy, "你好"), ["你好"]);
 }

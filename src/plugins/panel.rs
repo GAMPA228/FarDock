@@ -108,11 +108,6 @@ impl Panel {
         self.host.is_some()
     }
 
-    /// 启动后第一次读取插件登记，还没有结果。读取失败不算，否则会一直等下去。
-    pub(crate) fn loading(&self) -> bool {
-        self.host.is_none() && self.busy
-    }
-
     pub(crate) fn needs_sync(&self) -> bool {
         match &self.catalog {
             None => true,
@@ -312,12 +307,6 @@ impl Workspace {
             return;
         };
         if let Ok((cmd, _)) = item.manifest.resolve(&shortcut)
-            && cmd.conversation()
-        {
-            self.toggle_chat(cx);
-            return;
-        }
-        if let Ok((cmd, _)) = item.manifest.resolve(&shortcut)
             && let Some(key) = cmd.singleton()
             && self
                 .plugins
@@ -490,10 +479,11 @@ impl Workspace {
             })
             .detach();
         }
-        let installed = matches!(
-            job,
-            Job::Apply(Action::Install | Action::Rollback(_) | Action::Uninstall(_))
-        );
+        let installed = matches!(job, Job::Apply(Action::Rollback(_) | Action::Uninstall(_)))
+            || (matches!(job, Job::Apply(Action::Install))
+                && self.plugins.preview.as_ref().is_some_and(|pkg| {
+                    !self.plugins.items.iter().any(|it| it.manifest.id == pkg.id)
+                }));
         let rescan = matches!(job, Job::Scan { reveal: false, .. });
         let read_cache = matches!(job, Job::Apply(Action::Refresh))
             && self.on_plugin_page()
@@ -819,6 +809,9 @@ impl Workspace {
                     Ok(candidate) => {
                         if current && installed {
                             ui.market.open_installed();
+                        }
+                        if current && candidate.is_some() {
+                            ui.market.prepare_preview();
                         }
                         ui.plugins.preview = candidate;
                         if !current {
