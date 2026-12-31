@@ -93,11 +93,16 @@ fn isolated_service_cycle() -> Result<()> {
         ensure!(proc.wait()?.success(), "Failed independent service entry");
         Ok(())
     };
-    run("component.listen", Ticket::start(saved, expected))?;
+    run("component.listen", Ticket::save(saved, expected))?;
+    ensure!(
+        discover_at(&root).is_none(),
+        "Save-only unexpectedly started a service"
+    );
     assert_eq!(
         fs::read_to_string(&path)?,
         format!("# preserved\r\nTAP_CODE_LISTEN={addr}\r\n")
     );
+    run("component.start", Ticket::start(expected, expected))?;
     sleep(Duration::from_millis(550));
     let core = discover_at(&root).context("Core did not survive worker exit")?;
     ensure!(
@@ -190,6 +195,24 @@ fn isolated_service_cycle() -> Result<()> {
     } else {
         core
     };
+    let next = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .to_string()
+        .parse()?;
+    run("component.listen", Ticket::online(core, Some(next))?)?;
+    let moved = discover_at(&root).context("Core did not change port")?;
+    ensure!(
+        healthy(&moved) && moved.base == format!("http://{next}"),
+        "New listener not healthy"
+    );
+    let mut moved_client = c.clone();
+    moved_client.base.clone_from(&moved.base);
+    moved.verified(&moved_client)?;
+    moved_client.save()?;
+    run("component.listen", Ticket::online(moved, Some(expected))?)?;
+    let core = discover_at(&root).context("Core did not return to original port")?;
+    core.verified(&c)?;
+    c.save()?;
     let project = tmp.path().join("sample");
     fs::create_dir(&project)?;
     let p = c.post("/projects", json!({"name":"QA","path":project}))?;
@@ -345,11 +368,19 @@ fn cold_change_pins_saved_address_and_port_and_rolls_back_without_retry() -> Res
             .start_backup(Some(old.replace("10.20", "10.21")))
             .is_err()
     );
+    let target = "127.0.0.1:3013".parse()?;
+    let changed = Ticket::start(saved, target);
+    assert_eq!(changed.listener_change(), Some((saved, target)));
+    assert_eq!(
+        changed.start_backup(Some(old.into()))?.unwrap().next,
+        old.replace("100.96.10.20:3012", "127.0.0.1:3013")
+    );
     assert!(
-        Ticket::start(saved, "127.0.0.1:3013".parse()?)
-            .start_backup(Some(old.into()))
+        changed
+            .start_backup(Some(old.replace("3012", "3999")))
             .is_err()
     );
+    assert_eq!(Ticket::start(saved, saved).listener_change(), None);
     assert!(
         Ticket::start(saved, saved)
             .start_backup(Some(old.into()))?
@@ -373,7 +404,12 @@ fn cold_change_pins_saved_address_and_port_and_rolls_back_without_retry() -> Res
     assert!(!op.recovering);
     assert_eq!(fs::read_to_string(env_path)?, old);
     let busy = std::net::TcpListener::bind("127.0.0.1:0")?;
-    assert!(check_start_port(busy.local_addr()?.to_string().parse()?).is_err());
+    let busy_addr = busy.local_addr()?.to_string().parse()?;
+    assert!(check_port(busy_addr, None).is_err());
+    let wildcard = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, busy.local_addr()?.port());
+    assert!(check_port(wildcard, None).is_err());
+    check_port(busy_addr, Some(std::process::id()))?;
+    check_port(wildcard, Some(std::process::id()))?;
     Ok(())
 }
 

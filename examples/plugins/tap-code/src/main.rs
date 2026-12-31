@@ -141,6 +141,8 @@ struct App {
     updates: updates::Updates,
     #[cfg(windows)]
     service_pending: bool,
+    #[cfg(windows)]
+    listener_change: Option<(std::net::SocketAddrV4, std::net::SocketAddrV4)>,
     rows: bool,
     combined: bool,
     version_details: bool,
@@ -209,11 +211,23 @@ impl App {
             .context("无法读取本机连接；请核对 Windows 账户，或清除记录后重新连接。")?;
         #[cfg(windows)]
         let id = match id {
+            "start.save" => {
+                let (old, target) = self.save_listener_draft()?;
+                local::Ticket::save_offline(old, target)?;
+                return self.listener_changed(old, target);
+            }
             "start.adapter" => {
                 self.start
                     .as_mut()
                     .context("请刷新 / Refresh")?
                     .select(text.as_deref().context("请选择网卡 / Select adapter")?)?;
+                "home"
+            }
+            "start.port" | "start.custom" | "start.cancel" => {
+                self.start
+                    .as_mut()
+                    .context("请刷新 / Refresh")?
+                    .edit(id, text.as_deref().unwrap_or_default())?;
                 "home"
             }
             "start.refresh" => "home",
@@ -280,7 +294,16 @@ impl App {
         if matches!(id, "bind.edit" | "unbind" | "bind.apply") {
             self.folder_preview = None;
         }
-        if matches!(id, "lan.refresh" | "lan.adapter" | "lan.forget") {
+        if matches!(
+            id,
+            "lan.refresh"
+                | "lan.adapter"
+                | "lan.forget"
+                | "lan.port"
+                | "lan.custom"
+                | "lan.cancel"
+                | "lan.phone"
+        ) {
             ensure!(
                 self.devices.address().is_none(),
                 "请先完成或取消配对 / Finish or cancel pairing first"
@@ -292,6 +315,8 @@ impl App {
                 c.mobile = None;
                 c.save()?;
                 self.network.forget_https();
+            } else if id != "lan.refresh" {
+                self.network.edit(id, text.as_deref().unwrap_or_default())?;
             }
             return self.dashboard(&c, None);
         }
@@ -370,6 +395,28 @@ impl App {
                 }
             }
         }
+    }
+
+    #[cfg(windows)]
+    fn listener_changed(
+        &mut self,
+        old: std::net::SocketAddrV4,
+        next: std::net::SocketAddrV4,
+    ) -> Result<View> {
+        self.start = None;
+        self.detected = None;
+        self.base = None;
+        self.folder_preview = None;
+        if Client::follow_listener(old, next)? {
+            return Ok(View::new(
+                self.t("监听已保存", "Listener saved"),
+                self.t(
+                    "内核仍处于停止状态，启动后生效。",
+                    "Core is stopped. Changes apply on start.",
+                ),
+            ));
+        }
+        self.handle("home", None)
     }
 
     fn reply(&mut self, id: &str, text: Option<String>) -> Reply {
@@ -533,6 +580,13 @@ impl Plugin for App {
         self.devices = Default::default();
         self.network = Default::default();
         let switch = self.updates.switch.take();
+        let change = self.listener_change.take();
+        if error.is_none()
+            && let Some((old, next)) = change
+        {
+            let result = self.listener_changed(old, next);
+            return Ok(self.render("component.done", result));
+        }
         if error.is_none() && switch.is_some() {
             local::deployment::Switch::forget_stage();
             self.updates.staged = None;

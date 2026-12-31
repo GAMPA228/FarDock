@@ -13,7 +13,17 @@ fn require_unique_loopback_owned_by_core() {
     assert_eq!(unique_loopback(39, &table), None);
     table[0] = 1;
     table[2] = 0;
-    assert_eq!(unique_loopback(39, &table), None);
+    assert_eq!(
+        unique_loopback(39, &table),
+        Some((14761, Some(Ipv4Addr::UNSPECIFIED)))
+    );
+    table[0] = 2;
+    table[8] = u32::from_ne_bytes([192, 168, 4, 5]);
+    table[9] = port;
+    for pid in [39, 42] {
+        table[12] = pid;
+        assert_eq!(unique_loopback(39, &table), None);
+    }
 }
 
 #[test]

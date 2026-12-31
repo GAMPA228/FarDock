@@ -58,6 +58,15 @@ impl Operation {
     }
 
     fn invoke_version(&mut self, client: Option<&Client>, required: Option<&str>) -> Result<()> {
+        self.invoke_checked(client, required, false)
+    }
+
+    fn invoke_checked(
+        &mut self,
+        client: Option<&Client>,
+        required: Option<&str>,
+        save_only: bool,
+    ) -> Result<()> {
         let root = &self.root;
         let local = root.parent().context("Missing installation")?;
         let config = self.env_path.parent().context("Missing settings")?;
@@ -171,13 +180,14 @@ impl Operation {
                 discover_at(root).is_none(),
                 "服务已在运行 / Already running"
             );
-            if self.before.is_none() && self.backup.is_some() {
-                check_start_port(self.expected)?;
-            }
+            check_port(self.expected, None)?;
         }
         if let Some(backup) = &self.backup {
             replace(&self.env_path, backup.old.as_deref(), Some(&backup.next))?;
             self.applied = true;
+        }
+        if save_only {
+            return Ok(());
         }
         let _env = if self.env_path.try_exists()? {
             Some(frozen(&self.env_path, 1 << 20)?)
@@ -215,31 +225,54 @@ pub(crate) struct Ticket {
     previous: Option<(u32, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     change_from: Option<SocketAddrV4>,
+    #[serde(default)]
+    save_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) switch: Option<deployment::Switch>,
 }
 
 impl Ticket {
+    /// Called by the save-only panel action. No service process is launched.
+    pub(crate) fn save_offline(saved: SocketAddrV4, target: SocketAddrV4) -> Result<()> {
+        let (root, path) = paths()?;
+        Self::save(saved, target).execute("component.listen", root, path)
+    }
+
     pub(crate) fn start(saved: SocketAddrV4, expected: SocketAddrV4) -> Self {
         Self {
             expected,
             previous: None,
             change_from: (saved != expected).then_some(saved),
+            save_only: false,
             switch: None,
         }
     }
-    pub(crate) fn online(core: LocalCore, change: Option<Option<Ipv4Addr>>) -> Result<Self> {
+    pub(crate) fn save(saved: SocketAddrV4, expected: SocketAddrV4) -> Self {
+        Self {
+            save_only: true,
+            ..Self::start(saved, expected)
+        }
+    }
+    pub(crate) fn listener_change(&self) -> Option<(SocketAddrV4, SocketAddrV4)> {
+        self.change_from
+            .filter(|old| *old != self.expected)
+            .map(|old| (old, self.expected))
+    }
+    pub(crate) fn online(core: LocalCore, change: Option<SocketAddrV4>) -> Result<Self> {
+        let saved = core.address(core.lan)?;
         Ok(Self {
-            expected: core.address(change.unwrap_or(core.lan))?,
             previous: Some((core.instance.pid, core.instance.created)),
-            change_from: None,
-            switch: None,
+            ..Self::start(saved, change.unwrap_or(saved))
         })
     }
 
     fn execute(self, action: &str, root: PathBuf, env_path: PathBuf) -> Result<()> {
-        let (mut op, client) = match (action, self.previous, self.change_from) {
-            ("component.start", None, None) | ("component.listen", None, Some(_)) => {
+        let (mut op, client) = match (action, self.previous, self.save_only) {
+            ("component.start", None, false) | ("component.listen", None, true) => {
+                ensure!(
+                    !self.save_only || self.listener_change().is_some(),
+                    "No listener change"
+                );
                 ensure!(
                     discover_at(&root).is_none(),
                     "内核已在运行 / Already online"
@@ -261,16 +294,18 @@ impl Ticket {
                     None,
                 )
             }
-            ("component.restart" | "component.listen", Some((pid, created)), None) => {
+            ("component.restart" | "component.listen", Some((pid, created)), false) => {
                 let c = Client::load()?.context("连接已失效 / Connection expired")?;
                 let core = discover_at(&root).context("服务未运行 / Core offline")?;
                 ensure!(
                     (core.instance.pid, core.instance.created) == (pid, created),
                     "服务已变化 / Core changed"
                 );
-                let ip = *self.expected.ip();
-                let change = (action == "component.listen")
-                    .then_some((ip != Ipv4Addr::LOCALHOST).then_some(ip));
+                let change = (action == "component.listen").then_some(self.expected);
+                ensure!(
+                    self.change_from == change.map(|_| core.address(core.lan)).transpose()?,
+                    "原监听设置已变化 / Listener changed"
+                );
                 (
                     Operation::prepare_at(root, env_path, core, &c, change, false)?,
                     Some(c),
@@ -289,6 +324,9 @@ impl Ticket {
             );
             return op.switch_release(client.as_ref().context("Missing connection")?, plan);
         }
+        if self.save_only {
+            return op.invoke_checked(None, None, true);
+        }
         op.execute(client.as_ref())
     }
 
@@ -296,8 +334,7 @@ impl Ticket {
         let text = old.as_deref().unwrap_or_default();
         let saved = saved_listener(text)?;
         ensure!(
-            saved == self.change_from.unwrap_or(self.expected)
-                && saved.port() == self.expected.port(),
+            saved == self.change_from.unwrap_or(self.expected),
             "监听已变化，请刷新 / Listener changed. Refresh first."
         );
         if self.change_from.is_none() {
@@ -308,17 +345,36 @@ impl Ticket {
     }
 }
 
-fn check_start_port(target: SocketAddrV4) -> Result<()> {
+pub(super) fn check_port(target: SocketAddrV4, current: Option<u32>) -> Result<()> {
+    validate_listener(target)?;
     let table = listeners().context("无法检查端口 / Cannot check port")?;
-    ensure!(
-        !sockets(&table)
-            .context("无法检查端口 / Cannot check port")?
-            .any(|(_, ip, port)| {
-                port == target.port()
-                    && (ip.is_unspecified() || ip == Ipv4Addr::LOCALHOST || ip == *target.ip())
-            }),
-        "端口被占用，未更改配置 / Port busy; configuration unchanged"
-    );
+    // The Core also binds loopback when listening on one LAN adapter.
+    // Keep checking foreign listeners even if our own service prevents a probe.
+    let mut probes = vec![*target.ip()];
+    if !target.ip().is_unspecified() && *target.ip() != Ipv4Addr::LOCALHOST {
+        probes.push(Ipv4Addr::LOCALHOST);
+    }
+    for (pid, ip, port) in sockets(&table).context("无法检查端口 / Cannot check port")? {
+        if port != target.port() {
+            continue;
+        }
+        let overlaps =
+            |addr: &Ipv4Addr| addr.is_unspecified() || ip.is_unspecified() || *addr == ip;
+        if current == Some(pid) {
+            probes.retain(|addr| !overlaps(addr));
+        } else {
+            ensure!(
+                !overlaps(target.ip()) && ip != Ipv4Addr::LOCALHOST,
+                "端口被占用，未更改配置 / Port busy; configuration unchanged"
+            );
+        }
+    }
+    for ip in probes {
+        let addr = SocketAddrV4::new(ip, target.port());
+        std::net::TcpListener::bind(addr).with_context(|| {
+            format!("无法绑定 {addr}，端口被占用或系统限制 / Cannot bind listener")
+        })?;
+    }
     Ok(())
 }
 

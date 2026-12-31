@@ -289,6 +289,7 @@ fn validate_listener(addr: SocketAddrV4) -> Result<SocketAddrV4> {
     ensure!(
         addr.port() != 0
             && (ip == Ipv4Addr::LOCALHOST
+                || ip.is_unspecified()
                 || ((ip.is_private() || shared_range(ip))
                     && crate::lan::interfaces().iter().any(|(a, _)| *a == ip))),
         "监听网卡不可用或不是受信任地址 / Listener not local or unavailable"
@@ -313,7 +314,11 @@ fn saved_listener(text: &str) -> Result<SocketAddrV4> {
     let saved = configured(text)?;
     let ip = *saved.ip();
     ensure!(
-        saved.port() != 0 && (ip == Ipv4Addr::LOCALHOST || ip.is_private() || shared_range(ip)),
+        saved.port() != 0
+            && (ip == Ipv4Addr::LOCALHOST
+                || ip.is_unspecified()
+                || ip.is_private()
+                || shared_range(ip)),
         "监听地址不受支持 / Unsupported listener"
     );
     Ok(saved)
@@ -330,7 +335,7 @@ impl Operation {
         path: PathBuf,
         core: LocalCore,
         c: &Client,
-        change: Option<Option<Ipv4Addr>>,
+        change: Option<SocketAddrV4>,
         stop: bool,
     ) -> Result<Self> {
         ensure!(
@@ -340,7 +345,7 @@ impl Operation {
         // No side effects here. invoke() verifies the pinned release, client
         // and current sessions under the deployment lock before any write.
         let before = core.address(core.lan)?;
-        let expected = core.address(change.unwrap_or(core.lan))?;
+        let expected = change.unwrap_or(before);
         core.check_running()?;
         let old = read_env(&path)?;
         if !stop {
@@ -348,27 +353,11 @@ impl Operation {
                 configured(old.as_deref().unwrap_or(""))? == before,
                 "原监听设置已变化 / Listener changed"
             );
-            if change.is_none() {
-                validate_listener(before)?;
-            }
+            validate_listener(expected)?;
         }
-        let backup = if let Some(ip) = change {
-            ensure!(ip != core.lan, "监听已变更 / Listener changed");
-            if let Some(ip) = ip {
-                ensure!(
-                    (ip.is_private() || shared_range(ip))
-                        && crate::lan::interfaces().iter().any(|(a, _)| *a == ip),
-                    "所选网卡不可用 / Adapter unavailable"
-                );
-                let table = listeners().context("无法检查监听端口")?;
-                ensure!(
-                    !sockets(&table)
-                        .context("无法读取监听状态")?
-                        .any(|(_, addr, p)| p == expected.port()
-                            && (addr.is_unspecified() || addr == ip)),
-                    "目标端口被占用 / Port busy"
-                );
-            }
+        let backup = if change.is_some() {
+            ensure!(expected != before, "监听已变更 / Listener changed");
+            service::check_port(expected, Some(core.instance.pid))?;
             let next = updated(old.as_deref().unwrap_or_default(), before, expected)?;
             Some(Backup { old, next })
         } else {
@@ -447,8 +436,11 @@ impl Operation {
             && service::healthy(new)
         {
             if self.before.is_some() {
-                let c = c.context("连接已失效 / Connection expired")?;
-                self.verify_sessions(new, c)?;
+                // Only use the new loopback endpoint after verifying the managed
+                // image, listener owner, creation time and the unauthenticated health PID.
+                let mut probe = c.context("连接已失效 / Connection expired")?.clone();
+                probe.base.clone_from(&new.base);
+                self.verify_sessions(new, &probe)?;
             }
             ensure!(
                 !failed,
@@ -501,7 +493,10 @@ mod tests {
                 .port(),
             18973
         );
-        for v in ["0.0.0.0:3100", "127.0.0.1:0", "8.8.8.8:80", "invalid"] {
+        assert!(
+            validate_listener(saved_listener("TAP_CODE_LISTEN=0.0.0.0:65535").unwrap()).is_ok()
+        );
+        for v in ["0.0.0.0:0", "127.0.0.1:0", "8.8.8.8:80", "invalid"] {
             assert!(
                 configured(&format!("TAP_CODE_LISTEN={v}"))
                     .and_then(validate_listener)

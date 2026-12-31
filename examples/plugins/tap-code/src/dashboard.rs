@@ -29,6 +29,7 @@ impl View {
     fn arrange(&mut self, primary: &str, menu: &[&str]) {
         let offered = |id: &str| self.0.actions.iter().any(|a| a.id == id);
         let main = [
+            "start.save",
             "component.listen",
             "component.upgrade",
             "component.update",
@@ -237,7 +238,7 @@ impl App {
             let version = local::installation();
             let running = local::discover().is_some();
             self.management(version.is_some() && !running);
-            (version, running, self.start.as_ref().map(|s| s.target))
+            (version, running, self.start.as_ref().map(|s| s.saved))
         };
         #[cfg(not(windows))]
         let (version, running, listener) = (None::<String>, false, None);
@@ -654,6 +655,16 @@ fn restart_summary_never_exposes_session_details_or_reports_unknown_as_safe() {
         assert_eq!(app.impact(Some(&invalid)), "无法核对重启影响，请刷新。");
         assert!(check_impact(&invalid).is_err());
     }
+}
+
+#[test]
+fn pending_stopped_listener_is_primary_even_with_an_update() {
+    let mut card = View::new("", "")
+        .confirm("start.save", "Save listener")
+        .confirm("component.check", "Check")
+        .confirm("component.update", "Update");
+    card.arrange("component.check", &[]);
+    assert_eq!(card.2.primary.as_deref(), Some("start.save"));
 }
 
 #[test]

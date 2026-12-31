@@ -1,7 +1,7 @@
 {
   "id":"fardock.tap-code",
   "name":"Tap Code · 手机接入",
-  "version":"0.12.3",
+  "version":"0.13.0",
   "apiVersion":1,
   "type":"native",
   "permissions":[],
@@ -11,7 +11,7 @@
   "meta":{
     "author":"CLI-Manager",
     "minHost":"1.5.8",
-    "changelog":"首次安装内核时，先检测最新版本，再确认下载安装。新用户默认使用自维护版，已有来源保留。检测失败可重试或手动选包，不再默认安装固定旧版。",
+    "changelog":"内核管理支持修改监听端口、选择所有网卡或输入本机 IPv4:端口。可停机保存或应用并重启，换端口保留授权和项目绑定。所有网卡模式可选择手机实际访问地址。",
     "category":"development",
     "icon":"terminal",
     "locales":{"en-US":{

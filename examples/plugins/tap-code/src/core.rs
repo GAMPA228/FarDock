@@ -48,6 +48,10 @@ pub struct Client {
     pub token: String,
     pub mobile: Option<String>,
     backend: String,
+    // A port selected for a managed Core must never receive the old device
+    // token if an unrelated process claims that port before Core starts.
+    #[serde(default)]
+    managed_listener: bool,
     #[serde(skip, default = "http")]
     http: Option<Http>,
     pub bindings: BTreeMap<u64, Binding>,
@@ -98,6 +102,9 @@ pub fn address(raw: &str) -> Result<String> {
             && u.as_str().len() <= 180,
         "请用 HTTPS 根地址；HTTP 仅限 127.0.0.1 或 [::1]"
     );
+    if u.scheme() == "http" && u.host_str() == Some("127.0.0.1") && u.port().is_none() {
+        return Ok("http://127.0.0.1:80".to_owned());
+    }
     Ok(u.origin().ascii_serialization())
 }
 
@@ -124,6 +131,7 @@ impl Client {
             token,
             mobile: None,
             backend: String::new(),
+            managed_listener: false,
             http: http(),
             bindings: BTreeMap::new(),
         };
@@ -140,6 +148,50 @@ impl Client {
         client.save()?;
         Ok(client)
     }
+    #[cfg(windows)]
+    fn retarget(&mut self, from: u16, to: u16) -> Result<()> {
+        ensure!(
+            from != 0 && to != 0 && self.base == format!("http://127.0.0.1:{from}"),
+            "连接已变化，未改写授权 / Connection changed"
+        );
+        self.base = format!("http://127.0.0.1:{to}");
+        self.managed_listener = true;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub fn follow_listener(
+        old: std::net::SocketAddrV4,
+        next: std::net::SocketAddrV4,
+    ) -> Result<bool> {
+        use crate::local;
+        let running = local::discover();
+        if let Some(core) = &running {
+            ensure!(
+                core.base == format!("http://127.0.0.1:{}", next.port())
+                    && core.lan.unwrap_or(std::net::Ipv4Addr::LOCALHOST) == *next.ip()
+                    && core.can_manage(),
+                "新监听未通过核验，请重新检测 / Verify the new listener"
+            );
+        } else {
+            ensure!(local::offline()? == next, "监听已变化 / Listener changed");
+        }
+        if old.port() != next.port()
+            && let Some(mut client) = Self::load()?
+        {
+            client.retarget(old.port(), next.port())?;
+            if running.is_some() {
+                let info = client.info()?;
+                ensure!(
+                    info["listenAddress"] == next.to_string(),
+                    "监听已变化 / Listener changed"
+                );
+            }
+            client.save()?;
+        }
+        Ok(running.is_none())
+    }
+
     pub fn load() -> Result<Option<Self>> {
         if !std::path::Path::new(CONFIG).try_exists()? {
             return Ok(None);
@@ -182,6 +234,11 @@ impl Client {
         Ok(info)
     }
     fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        if self.managed_listener
+            && !crate::local::discover().is_some_and(|core| core.base == self.base)
+        {
+            return Err(anyhow!(ConnectionIssue::Refused));
+        }
         let mut req = self
             .http
             .as_ref()
@@ -304,6 +361,27 @@ fn compatibility_checks_both_minimum_levels_and_protocol() {
     let mut next = info(json!(2), json!(1));
     next["protocolVersion"] = json!(2);
     assert!(!compatible(&next));
+}
+
+#[test]
+#[cfg(windows)]
+fn only_the_confirmed_loopback_port_moves_and_bindings_survive() -> Result<()> {
+    let mut c: Client = serde_json::from_value(serde_json::json!({
+        "base":"http://127.0.0.1:3001", "token":"fixture", "backend":"id",
+        "mobile":"https://phone.example", "bindings":{"2":{"project":"existing","name":"A"}}
+    }))?;
+    assert!(!c.managed_listener);
+    assert!(c.retarget(3010, 80).is_err());
+    assert!(c.retarget(3001, 0).is_err());
+    c.retarget(3001, 80)?;
+    assert_eq!(c.base, address("http://127.0.0.1:80")?);
+    assert!(c.managed_listener);
+    assert_eq!(c.bindings[&2].project, "existing");
+    assert_eq!(c.mobile.as_deref(), Some("https://phone.example"));
+    assert_eq!((c.token.as_str(), c.backend.as_str()), ("fixture", "id"));
+    c.base = "https://remote.example".into();
+    assert!(c.retarget(80, 3001).is_err());
+    Ok(())
 }
 
 #[test]

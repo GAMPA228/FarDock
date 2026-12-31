@@ -2,6 +2,8 @@
 //! is a QR payload, not a destination for desktop credentials.
 #[cfg(windows)]
 mod adapters;
+pub(crate) mod listener;
+use listener::Draft;
 
 use crate::{
     Client, View,
@@ -11,7 +13,6 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::net::{Ipv4Addr, SocketAddrV4};
-use url::Url;
 
 #[cfg(windows)]
 pub use adapters::interfaces;
@@ -36,20 +37,22 @@ struct Local {
     core: LocalCore,
     adapters: Vec<(Ipv4Addr, String)>,
     active: Option<String>,
-    target: Ipv4Addr,
+    saved: SocketAddrV4,
+    draft: Draft,
+    wildcard: bool,
 }
 
 impl Local {
     fn unavailable(&self) -> bool {
-        self.core.lan.is_some() && self.active.is_none()
+        self.core.lan.is_some() && !self.wildcard && self.active.is_none()
     }
 
     fn accepts(&self, ip: Ipv4Addr) -> bool {
-        ip == Ipv4Addr::LOCALHOST || self.adapters.iter().any(|(v, _)| *v == ip)
+        listener::available(ip, &self.adapters)
     }
 
     fn changing(&self) -> bool {
-        self.target != self.core.lan.unwrap_or(Ipv4Addr::LOCALHOST)
+        !self.draft.valid() || self.draft.target != self.saved
     }
 }
 
@@ -76,12 +79,12 @@ fn verified_endpoint(
     Some(format!("http://{listen}"))
 }
 
-fn local_network(c: &Client) -> Result<Option<Local>> {
+fn local_network(c: &Client, prior: Option<&Local>) -> Result<Option<Local>> {
     let Some(core) = local::discover().filter(|core| core.base == c.base && core.can_manage())
     else {
         return Ok(None);
     };
-    Ok(Some(describe(core, &c.info()?, interfaces(), None)))
+    Ok(Some(describe(core, &c.info()?, interfaces(), prior)))
 }
 
 fn describe(
@@ -91,29 +94,57 @@ fn describe(
     prior: Option<&Local>,
 ) -> Local {
     let mut adapters = ordered_adapters(interfaces, core.lan, info);
-    let active = core
-        .lan
-        .and_then(|ip| verified_endpoint(&core.base, ip, &adapters, info));
+    let prior = prior.filter(|p| p.core == core);
+    let port = core
+        .base
+        .strip_prefix("http://")
+        .and_then(|a| a.parse::<SocketAddrV4>().ok())
+        .filter(|addr| *addr.ip() == Ipv4Addr::LOCALHOST)
+        .map_or(0, |addr| addr.port());
+    let saved = SocketAddrV4::new(core.lan.unwrap_or(Ipv4Addr::LOCALHOST), port);
+    // A wildcard is a listen scope, never a phone destination. Both Core
+    // and the local socket table must agree before we offer concrete addresses.
+    let wildcard = saved.ip().is_unspecified()
+        && port != 0
+        && info["listenAddress"]
+            .as_str()
+            .and_then(|s| s.parse::<SocketAddrV4>().ok())
+            == Some(saved);
+    let active = if wildcard {
+        let phone = prior.and_then(|p| p.active.as_deref());
+        let mut urls = adapters
+            .iter()
+            .take(24)
+            .filter(|(ip, _)| ip.is_private() || shared_range(*ip))
+            .map(|(ip, _)| format!("http://{ip}:{port}"));
+        urls.clone()
+            .find(|url| Some(url.as_str()) == phone)
+            .or_else(|| urls.next())
+    } else {
+        core.lan
+            .and_then(|ip| verified_endpoint(&core.base, ip, &adapters, info))
+    };
     if active.is_none() {
         adapters.retain(|(ip, _)| Some(*ip) != core.lan);
     }
-    adapters.truncate(23);
-    let target = core
-        .lan
-        .filter(|_| active.is_some())
-        .unwrap_or(Ipv4Addr::LOCALHOST);
+    let target = if wildcard || active.is_some() {
+        saved
+    } else {
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)
+    };
     let mut next = Local {
         core,
         adapters,
         active,
-        target,
+        saved,
+        draft: Draft::new(target),
+        wildcard,
     };
     if let Some(old) = prior
-        && old.core == next.core
-        && old.active == next.active
-        && next.accepts(old.target)
+        && old.unavailable() == next.unavailable()
+        && next.accepts(*old.draft.target.ip())
     {
-        next.target = old.target;
+        next.draft = old.draft.clone();
     }
     next
 }
@@ -143,7 +174,6 @@ pub(crate) fn ordered_adapters(
                     .any(|brand| name.to_ascii_lowercase().contains(brand)))
         });
     }
-    adapters.truncate(24);
     adapters
 }
 
@@ -212,17 +242,35 @@ impl Network {
     }
 
     pub fn select(&mut self, value: &str) -> Result<()> {
-        let ip = value.parse()?;
         let local = self
             .current
             .as_mut()
             .context("请刷新网卡 / Refresh adapters")?;
-        ensure!(
-            local.accepts(ip),
-            "网卡已变化，请刷新 / Adapter changed. Refresh first."
-        );
-        local.target = ip;
-        Ok(())
+        local.draft.select(value, &local.adapters)
+    }
+
+    pub fn edit(&mut self, id: &str, value: &str) -> Result<()> {
+        let local = self
+            .current
+            .as_mut()
+            .context("请刷新网卡 / Refresh adapters")?;
+        if id == "lan.phone" {
+            let ip = value.parse::<Ipv4Addr>()?;
+            ensure!(
+                local.wildcard
+                    && (ip.is_private() || shared_range(ip))
+                    && local.adapters.iter().take(24).any(|(a, _)| *a == ip),
+                "请刷新网卡 / Refresh adapters"
+            );
+            local.active = Some(format!("http://{ip}:{}", local.saved.port()));
+            return Ok(());
+        }
+        let reset = if local.unavailable() {
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, local.saved.port())
+        } else {
+            local.saved
+        };
+        local.draft.edit(id, value, &local.adapters, reset)
     }
 
     #[cfg(windows)]
@@ -231,17 +279,17 @@ impl Network {
             .current
             .as_ref()
             .context("请重新选择网卡 / Select adapter again")?;
-        let now = local_network(c)?.context("请重新检测 / Check again")?;
+        let now = local_network(c, Some(old))?.context("请重新检测 / Check again")?;
         ensure!(
-            old.changing()
+            old.draft.valid()
+                && old.saved != old.draft.target
                 && now.core == old.core
                 && now.active == old.active
-                && now.accepts(old.target),
+                && now.accepts(*old.draft.target.ip()),
             "监听或网卡已变化，请刷新后确认 / Listener or adapter changed. Review again."
         );
         check_impact(&c.get("/sessions")?)?;
-        let ip = (old.target != Ipv4Addr::LOCALHOST).then_some(old.target);
-        local::Ticket::online(now.core, Some(ip))
+        local::Ticket::online(now.core, Some(old.draft.target))
     }
 
     pub fn controls(
@@ -262,33 +310,14 @@ impl Network {
         if pairing {
             return Ok(card);
         }
-        card = listener_choice(
-            card,
-            "lan.adapter",
-            local.target,
-            &local.adapters,
-            self.english,
-        )
-        .action("lan.refresh", self.t("刷新网卡", "Refresh adapters"));
-        if !local.changing() {
+        ensure!(local.saved.port() != 0, "Invalid local port");
+        card = local
+            .draft
+            .controls(card, local.saved, &local.adapters, false, self.english)
+            .action("lan.refresh", self.t("刷新网卡", "Refresh adapters"));
+        if !local.draft.valid() || local.draft.target == local.saved {
             return Ok(card);
         }
-        let port = Url::parse(&local.core.base)?
-            .port_or_known_default()
-            .context("Invalid local port")?;
-        let next = SocketAddrV4::new(local.target, port);
-        let warning = if local.target == Ipv4Addr::LOCALHOST {
-            self.t(
-                "将关闭局域网访问，保留设备授权。",
-                "LAN access will stop. Devices stay authorized.",
-            )
-        } else {
-            self.t("仅限可信网络。HTTP 明文可能泄露凭据和会话内容，设置会保留。", "Trusted networks only. HTTP exposes credentials and sessions. This setting persists.")
-        };
-        card.0.body.push_str(&format!(
-            "\n{} {next} · {warning}",
-            self.t("待切换至", "Pending:")
-        ));
         let Some(live) = sessions.and_then(|rows| check_impact(rows).ok()) else {
             card.0.body.push_str(self.t(
                 "\n为保护会话，暂不能切换。",
@@ -308,7 +337,7 @@ impl Network {
         let label = if local.unavailable() {
             self.t("启动", "Start")
         } else {
-            self.t("切换并重启", "Switch and restart")
+            self.t("应用并重启", "Apply and restart")
         };
         Ok(card.confirm("component.listen", label))
     }
@@ -316,6 +345,36 @@ impl Network {
     pub fn overview(&self, c: &Client, rows: bool) -> View {
         let mut view = View::new(self.t("网络连接", "Network"), "");
         let direct = self.direct();
+        if let Some(local) = self.current.as_ref().filter(|l| l.wildcard) {
+            if let Some(url) = direct
+                && local.adapters.len() > 1
+            {
+                let ip = url
+                    .trim_start_matches("http://")
+                    .split(':')
+                    .next()
+                    .unwrap_or_default();
+                let options = local
+                    .adapters
+                    .iter()
+                    .take(24)
+                    .map(|(a, name)| (a.to_string(), format!("{name} · {a}")))
+                    .collect();
+                view = view.choice(
+                    "lan.phone",
+                    self.t("手机直连网卡", "Phone adapter"),
+                    ip,
+                    options,
+                );
+            } else if direct.is_none() {
+                view.0.body = self
+                    .t(
+                        "所有网卡已监听，暂无可用的可信直连地址。",
+                        "Listening on all adapters. No trusted LAN address available.",
+                    )
+                    .into();
+            }
+        }
         if let Some(url) = direct {
             if rows {
                 view.info(self.t("手机访问地址", "Phone URL"), url, true);
@@ -330,7 +389,7 @@ impl Network {
                     "Old address unavailable. Choose an adapter in Core management and start.",
                 )
                 .into();
-        } else if self.current.is_some() {
+        } else if self.current.as_ref().is_some_and(|l| !l.wildcard) {
             view.0.body = self
                 .t(
                     "仅本机访问。手机直连请在内核管理中选择可信网卡。",
@@ -416,7 +475,7 @@ impl Network {
                     && let Some(uri) = devices.address()
                 {
                     let still_active = if uri.starts_with("http://") {
-                        local_network(c)?.and_then(|v| v.active).as_deref() == Some(uri)
+                        self.recheck_direct(c)?.as_deref() == Some(uri)
                     } else {
                         https(c).as_deref() == Some(uri)
                     };
@@ -430,6 +489,15 @@ impl Network {
         }
     }
 
+    fn recheck_direct(&self, c: &Client) -> Result<Option<String>> {
+        let Some(old) = self.current.as_ref() else {
+            return Ok(None);
+        };
+        Ok(local_network(c, Some(old))?
+            .filter(|v| v.core == old.core && v.active == old.active)
+            .and_then(|v| v.active))
+    }
+
     fn open(&self, c: &Client, devices: &mut Devices, use_https: bool) -> Result<View> {
         // Never switch from HTTPS to clear-text LAN if an endpoint
         // disappeared between rendering the button and acting on it.
@@ -439,42 +507,13 @@ impl Network {
                 "HTTPS URL unavailable. Enter it again.",
             ))?
         } else {
-            local_network(c)?.and_then(|v| v.active).context(self.t(
+            self.recheck_direct(c)?.context(self.t(
                 "局域网地址已变化，请刷新后重新选择网卡。",
                 "LAN address changed. Refresh and choose your adapter again.",
             ))?
         };
         devices::command(c, "device.pair", devices, Some(uri), self.english)
     }
-}
-
-pub(super) fn listener_choice(
-    card: View,
-    id: &str,
-    target: Ipv4Addr,
-    adapters: &[(Ipv4Addr, String)],
-    english: bool,
-) -> View {
-    let mut options = vec![(
-        Ipv4Addr::LOCALHOST.to_string(),
-        if english {
-            "Local only · 127.0.0.1"
-        } else {
-            "仅本机 · 127.0.0.1"
-        }
-        .into(),
-    )];
-    options.extend(
-        adapters
-            .iter()
-            .map(|(ip, name)| (ip.to_string(), format!("{name} · {ip}"))),
-    );
-    card.choice(
-        id,
-        if english { "Listen on" } else { "监听网卡" },
-        &target.to_string(),
-        options,
-    )
 }
 
 #[cfg(test)]
@@ -534,7 +573,7 @@ mod tests {
                 .0
                 .actions
                 .iter()
-                .any(|a| a.label == "切换并重启" && a.confirm)
+                .any(|a| a.label == "应用并重启" && a.confirm)
         );
         assert_eq!(net.direct(), Some("http://100.80.1.7:17642"));
         refresh(&mut net, vec![vpn]);
@@ -548,6 +587,48 @@ mod tests {
         assert!(!net.unavailable() && !net.changing());
         net.select("192.168.1.2")?;
         assert!(net.changing() && !net.unavailable());
+        Ok(())
+    }
+
+    #[test]
+    fn wildcard_pairing_uses_a_concrete_live_ip_and_never_the_pending_port() -> Result<()> {
+        let wifi = (Ipv4Addr::new(192, 168, 1, 2), "WLAN".into());
+        let vpn = (Ipv4Addr::new(100, 80, 1, 7), "NetBird".into());
+        let adapters = vec![wifi.clone(), vpn.clone()];
+        let core = LocalCore::fixture(Some(Ipv4Addr::UNSPECIFIED));
+        let info = json!({"listenAddress":"0.0.0.0:17642"});
+        let mut net = Network {
+            current: Some(describe(core.clone(), &info, adapters.clone(), None)),
+            ..Default::default()
+        };
+        assert_eq!(net.direct(), Some("http://192.168.1.2:17642"));
+        assert!(net.edit("lan.phone", "0.0.0.0").is_err());
+        assert!(net.edit("lan.phone", "192.168.1.5").is_err());
+        net.edit("lan.phone", "100.80.1.7")?;
+        net.edit("lan.port", "8443")?;
+        net.current = Some(describe(
+            core.clone(),
+            &info,
+            adapters.clone(),
+            net.current.as_ref(),
+        ));
+        assert_eq!(net.direct(), Some("http://100.80.1.7:17642"));
+        assert!(net.changing());
+        let v = net.controls(View::new("", ""), Some(&json!([])), false)?;
+        assert!(v.0.body.contains("0.0.0.0:8443") && v.0.body.contains("公网"));
+        net.edit("lan.cancel", "")?;
+        assert!(!net.changing());
+        assert!(describe(core.clone(), &info, vec![], None).active.is_none());
+        assert!(
+            describe(
+                core,
+                &json!({"listenAddress":"0.0.0.0:9999"}),
+                adapters,
+                None
+            )
+            .active
+            .is_none()
+        );
         Ok(())
     }
 
@@ -600,7 +681,7 @@ mod tests {
         let active = Ipv4Addr::new(192, 168, 1, 29);
         items.push((overlay, "NetBird".into()));
         let sorted = ordered_adapters(items, Some(active), &json!({}));
-        assert_eq!(sorted.len(), 24);
+        assert_eq!(sorted.len(), 31); // Keep hidden adapters available for typed IPs.
         assert_eq!(sorted[0].0, active);
         assert_eq!(sorted[1].0, overlay);
     }

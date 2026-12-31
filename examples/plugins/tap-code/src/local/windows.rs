@@ -284,7 +284,12 @@ fn unique_loopback(pid: u32, table: &[u32]) -> Option<(u16, Option<Ipv4Addr>)> {
             return None;
         }
         port = Some(p);
-        if ip == Ipv4Addr::LOCALHOST && !local {
+        if ip.is_unspecified() && !local && lan.is_none() {
+            // A wildcard listener already owns loopback. Never mix it with
+            // another socket or treat it as a phone's destination address.
+            local = true;
+            lan = Some(ip);
+        } else if ip == Ipv4Addr::LOCALHOST && !local {
             local = true;
         } else if (ip.is_private() || shared_range(ip)) && lan.is_none() {
             lan = Some(ip);
@@ -297,7 +302,10 @@ fn unique_loopback(pid: u32, table: &[u32]) -> Option<(u16, Option<Ipv4Addr>)> {
         || sockets(table)?.any(|(other, ip, p)| {
             other != pid
                 && p == port
-                && (ip.is_unspecified() || ip == Ipv4Addr::LOCALHOST || Some(ip) == lan)
+                && (lan == Some(Ipv4Addr::UNSPECIFIED)
+                    || ip.is_unspecified()
+                    || ip == Ipv4Addr::LOCALHOST
+                    || Some(ip) == lan)
         })
     {
         return None;
@@ -353,7 +361,13 @@ impl LocalCore {
             .arg("--data-dir")
             .arg(instance.root.join("data"))
             .args([
-                "token", "create", "--label", "CLI-Manager", "--days", "7", "--plain",
+                "token",
+                "create",
+                "--label",
+                "CLI-Manager",
+                "--days",
+                "7",
+                "--plain",
             ])
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())

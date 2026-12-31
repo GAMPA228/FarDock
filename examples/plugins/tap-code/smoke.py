@@ -401,14 +401,28 @@ def exercise(core, plugin, job, cwd, env, reader):
         picker = next(c for c in initial["live"]["controls"] if c["id"] == "start.adapter")
         options = [o["value"] for o in picker["options"]]
         check("127.0.0.1" in options and picker["selected"] in options, "local-only always available")
-        for ip in dict.fromkeys([options[-1], "127.0.0.1"]):
+        check("custom" in options and "0.0.0.0" in options, "manual and wildcard scopes")
+        for ip in ["0.0.0.0", "127.0.0.1"]:
             rpc.panel("start.adapter", text=ip)
             preview = rpc.panel("start.refresh")
             card = preview["live"]["dashboard"]["sections"][0]
-            check(any(r["label"] == "监听地址" and r["value"].startswith(ip + ":")
+            check(any(r["label"] in ("监听地址", "待应用") and r["value"].startswith(ip + ":")
                       for r in card["details"]["rows"]), "refresh preserves the chosen adapter")
-            check(any(a["id"] in ("component.start", "component.listen") and a["confirm"]
-                      for a in preview["actions"]), "start always requires confirmation")
+            check(any(a["id"] in ("component.start", "start.save") and a["confirm"]
+                      for a in preview["actions"]), "saving and starting require confirmation")
+        bad = rpc.panel("start.port", text="65536")
+        check(not any(a["id"] in ("component.start", "start.save") for a in bad["actions"]),
+              "invalid port cannot be applied")
+        rpc.panel("start.adapter", text="custom")
+        saved = next(r["value"] for r in maintenance["details"]["rows"] if r["label"] == "监听地址")
+        target = "127.0.0.1:32199" if saved != "127.0.0.1:32199" else "127.0.0.1:32200"
+        custom = rpc.panel("start.custom", text=target)
+        check(any(a["id"] == "start.save" and a["confirm"] for a in custom["actions"]),
+              "save-only requires consent")
+        check(any(r["label"] == "待应用" and r["value"] == target
+                  for r in custom["live"]["dashboard"]["sections"][0]["details"]["rows"]),
+              "pending address is separate from saved listener")
+        rpc.panel("start.cancel")
         reopened = rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
         check(picker == next(c for c in reopened["live"]["controls"] if c["id"] == "start.adapter"),
               "closing discards unconfirmed adapter selection")
